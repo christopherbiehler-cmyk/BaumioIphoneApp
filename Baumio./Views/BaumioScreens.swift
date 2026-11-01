@@ -4991,18 +4991,21 @@ struct FloorPlanView: View {
                 if model.floorPlans.isEmpty {
                     emptyState
                 } else if horizontalSizeClass == .regular {
-                    HStack(alignment: .top, spacing: 16) {
-                        VStack(spacing: 12) {
-                            floorPicker
-                            floorPlanCanvas
+                    // ScrollView, damit der Inhalt auch auf niedrigen Displays (z. B. iPhone Duo quer) erreichbar bleibt.
+                    ScrollView {
+                        HStack(alignment: .top, spacing: 16) {
+                            VStack(spacing: 12) {
+                                floorPicker
+                                floorPlanCanvas
+                            }
+                            .frame(maxWidth: .infinity)
+                            VStack(spacing: 12) {
+                                pinControls
+                            }
+                            .frame(minWidth: 240, idealWidth: 280, maxWidth: 320)
                         }
-                        .frame(maxWidth: .infinity)
-                        VStack(spacing: 12) {
-                            pinControls
-                        }
-                        .frame(width: 280)
+                        .padding()
                     }
-                    .padding()
                 } else {
                     ScrollView {
                         VStack(spacing: 16) {

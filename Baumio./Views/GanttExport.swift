@@ -1126,12 +1126,12 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {
         guard let popover = controller.popoverPresentationController else { return }
         popover.permittedArrowDirections = []
-        let window = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }.first?.windows.first
-        popover.sourceView = window
+        // Fenster der eigenen Szene statt globalem Scene-Zugriff (Multi-Window, Größenänderung)
+        let sourceView = controller.presentingViewController?.view.window ?? controller.view.window ?? controller.view
+        popover.sourceView = sourceView
         popover.sourceRect = CGRect(
-            x: (window?.bounds.midX ?? 0),
-            y: (window?.bounds.midY ?? 0),
+            x: (sourceView?.bounds.midX ?? 0),
+            y: (sourceView?.bounds.midY ?? 0),
             width: 1, height: 1
         )
     }

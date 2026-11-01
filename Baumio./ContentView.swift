@@ -27,21 +27,17 @@ struct ContentView: View {
                 AuthView(model: model)
             } else if horizontalSizeClass == .regular {
                 iPadRootView(model: model)
-                    .fullScreenCover(isPresented: $showingTour, onDismiss: triggerWizardIfNeeded) {
-                        AppTourView(isPresented: $showingTour)
-                    }
-                    .sheet(isPresented: $showingWizard) {
-                        ProjectSetupWizardView(model: model, isPresented: $showingWizard)
-                    }
             } else {
                 iPhoneRootView(model: model)
-                    .fullScreenCover(isPresented: $showingTour, onDismiss: triggerWizardIfNeeded) {
-                        AppTourView(isPresented: $showingTour)
-                    }
-                    .sheet(isPresented: $showingWizard) {
-                        ProjectSetupWizardView(model: model, isPresented: $showingWizard)
-                    }
             }
+        }
+        // Tour und Assistent hängen am gemeinsamen Container, damit sie beim Wechsel der
+        // Größenklasse (z. B. Auf-/Zuklappen am iPhone Duo) nicht geschlossen werden.
+        .fullScreenCover(isPresented: $showingTour, onDismiss: triggerWizardIfNeeded) {
+            AppTourView(isPresented: $showingTour)
+        }
+        .sheet(isPresented: $showingWizard) {
+            ProjectSetupWizardView(model: model, isPresented: $showingWizard)
         }
         .tint(BaumioTheme.accent)
         .appAppearance()
