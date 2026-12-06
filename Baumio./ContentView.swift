@@ -47,6 +47,7 @@ struct ContentView: View {
         }
         .onChange(of: model.isAuthenticated) { _, isAuth in
             guard isAuth else { return }
+            model.syncAIScanConsent()
             if !hasSeenAppTour {
                 showingTour = true
             } else if model.projects.isEmpty && !projectWizardShown {
@@ -63,6 +64,7 @@ struct ContentView: View {
                 await model.scheduleNotificationsIfEnabled()
             }
             model.registerDeviceIfNeeded()
+            model.syncAIScanConsent()
         }
     }
 
@@ -73,32 +75,277 @@ struct ContentView: View {
     }
 }
 
+/// Aufbau der iPhone-Tab-Leiste: Start | Platz 1 | ⊕ | Platz 2 | Mehr.
+/// „Start“ (Dashboard) ist fest, die zwei Plätze sind frei wählbar.
+enum TabBarLayout {
+    static let slotCount = 2
+    static let defaultSlots: [BaumioSection] = [.projects, .schedule, .tasks, .documents]
+
+    /// Wählbare Bereiche (ohne Start und Mehr).
+    static func isPinnable(_ section: BaumioSection) -> Bool {
+        section != .dashboard && section != .pricing && section != .settings
+    }
+
+    /// Gespeicherte Auswahl (höchstens zwei Plätze). Ältere Speicherstände mit
+    /// vier Bereichen werden übernommen, Start wird dabei übersprungen.
+    static func storedSlots(from string: String) -> [BaumioSection] {
+        var result: [BaumioSection] = []
+        for part in string.split(separator: ",") {
+            guard let section = BaumioSection(rawValue: String(part)),
+                  isPinnable(section), !result.contains(section) else { continue }
+            result.append(section)
+        }
+        return Array(result.prefix(slotCount))
+    }
+
+    /// Gespeicherte Auswahl, mit Standard-Bereichen auf zwei Plätze aufgefüllt.
+    static func slots(from string: String) -> [BaumioSection] {
+        var result = storedSlots(from: string)
+        for section in defaultSlots where result.count < slotCount && !result.contains(section) {
+            result.append(section)
+        }
+        return result
+    }
+}
+
+/// Ziel eines Tipps im „Neu erfassen“-Blatt.
+private enum CreateDestination: Identifiable {
+    case form(QuickAddKind)
+    case pricing
+
+    var id: String {
+        switch self {
+        case .form(let kind): "form-\(kind.rawValue)"
+        case .pricing: "pricing"
+        }
+    }
+}
+
+/// Die sechs Kacheln im „Neu erfassen“-Blatt.
+private enum CreateTile: CaseIterable, Identifiable {
+    case defect, cost, diary, appointment, material, task
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .defect: "Mangel mit Foto"
+        case .cost: "Kosten"
+        case .diary: "Bautagebuch"
+        case .appointment: "Termin"
+        case .material: "Material"
+        case .task: "Aufgabe"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .defect: "exclamationmark.triangle.fill"
+        case .cost: "eurosign.circle.fill"
+        case .diary: "pencil.and.list.clipboard"
+        case .appointment: "calendar.badge.plus"
+        case .material: "shippingbox.fill"
+        case .task: "checklist"
+        }
+    }
+
+    var kind: QuickAddKind {
+        switch self {
+        case .defect: .defect
+        case .cost: .cost
+        case .diary: .diary
+        case .appointment: .appointment
+        case .material: .material
+        case .task: .task
+        }
+    }
+}
+
 private struct iPhoneRootView: View {
     @Bindable var model: BaumioAppViewModel
-    @AppStorage("customTabSections") private var tabString = "Dashboard,Projekte,Termine,Dokumente"
+    @AppStorage("customTabSections") private var tabString = "Projekte,Termine"
+    @State private var showingCreateSheet = false
+    @State private var pendingDestination: CreateDestination?
+    @State private var activeDestination: CreateDestination?
+    @State private var hapticTrigger = 0
 
-    private var pinnedSections: [BaumioSection] {
-        let parsed = tabString.split(separator: ",").compactMap { BaumioSection(rawValue: String($0)) }
-        return parsed.isEmpty ? [.dashboard, .projects, .schedule, .documents] : parsed
-    }
+    private var slots: [BaumioSection] { TabBarLayout.slots(from: tabString) }
+
+    /// Alle Bereiche in der Leiste – diese erscheinen nicht noch einmal unter „Mehr“.
+    private var barSections: [BaumioSection] { [.dashboard] + slots }
 
     var body: some View {
         TabView(selection: $model.selectedSection) {
-            ForEach(pinnedSections) { section in
+            ForEach(barSections) { section in
                 NavigationStack {
                     sectionView(section, model: model)
                 }
-                .tabItem { Label(section.rawValue, systemImage: section.systemImage) }
                 .tag(section)
             }
 
             NavigationStack {
-                MoreView(model: model, pinnedSections: pinnedSections)
+                MoreView(model: model, pinnedSections: barSections)
             }
-            .tabItem { Label("Mehr", systemImage: "ellipsis.circle") }
             .tag(BaumioSection.settings)
         }
+        // Die System-Leiste kann keinen mittigen Button aufnehmen – darum eigene Leiste.
+        .toolbar(.hidden, for: .tabBar)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            tabBar
+                .ignoresSafeArea(.keyboard)
+        }
         .baumioBackground()
+        .sheet(isPresented: $showingCreateSheet, onDismiss: presentPendingDestination) {
+            CreateSheetView(model: model) { tile in
+                // Formular erst nach dem Schließen des Blatts öffnen (zwei Sheets gleichzeitig gehen nicht).
+                pendingDestination = destination(for: tile)
+                showingCreateSheet = false
+            }
+        }
+        .sheet(item: $activeDestination) { destination in
+            switch destination {
+            case .form(let kind):
+                QuickAddView(kind: kind, model: model)
+            case .pricing:
+                NavigationStack {
+                    PricingView(model: model)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Schließen") { activeDestination = nil }
+                            }
+                        }
+                }
+            }
+        }
+        .sensoryFeedback(.impact(weight: .medium), trigger: hapticTrigger)
+    }
+
+    /// Das Kostenlimit im Free-Tarif bleibt wie in der Kostenansicht bestehen.
+    private func destination(for tile: CreateTile) -> CreateDestination {
+        if tile == .cost && !model.canCreateCost { return .pricing }
+        return .form(tile.kind)
+    }
+
+    private func presentPendingDestination() {
+        guard let pending = pendingDestination else { return }
+        pendingDestination = nil
+        activeDestination = pending
+    }
+
+    private var tabBar: some View {
+        HStack(alignment: .bottom, spacing: 0) {
+            tabButton(title: "Start", systemImage: BaumioSection.dashboard.systemImage, section: .dashboard)
+            tabButton(title: slots[0].rawValue, systemImage: slots[0].systemImage, section: slots[0])
+            createButton
+            tabButton(title: slots[1].rawValue, systemImage: slots[1].systemImage, section: slots[1])
+            tabButton(title: "Mehr", systemImage: "ellipsis.circle", section: .settings)
+        }
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
+    }
+
+    private func tabButton(title: String, systemImage: String, section: BaumioSection) -> some View {
+        let isSelected = model.selectedSection == section
+        return Button {
+            model.selectedSection = section
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 22))
+                    .frame(height: 26)
+                Text(title)
+                    .font(.caption2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .foregroundStyle(isSelected ? BaumioTheme.accent : BaumioTheme.secondaryText)
+            .frame(maxWidth: .infinity, minHeight: 49)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var createButton: some View {
+        Button {
+            hapticTrigger += 1
+            showingCreateSheet = true
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 26, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 56, height: 56)
+                .background(Circle().fill(BaumioTheme.accent))
+                .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+        // Leicht angehoben gegenüber den übrigen Tabs.
+        .padding(.bottom, 10)
+        .padding(.top, 2)
+        .accessibilityLabel("Neu erfassen")
+        .accessibilityIdentifier("createButton")
+    }
+}
+
+/// Blatt mit den sechs Schnell-Erfassen-Kacheln (2 Spalten).
+private struct CreateSheetView: View {
+    @Bindable var model: BaumioAppViewModel
+    let onSelect: (CreateTile) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(CreateTile.allCases) { tile in
+                        Button { onSelect(tile) } label: {
+                            VStack(spacing: 10) {
+                                ZStack(alignment: .topTrailing) {
+                                    Image(systemName: tile.systemImage)
+                                        .font(.title)
+                                        .foregroundStyle(BaumioTheme.accent)
+                                        .frame(width: 52, height: 52)
+                                        .background(Circle().fill(BaumioTheme.accent.opacity(0.14)))
+                                    if tile == .cost && !model.canCreateCost {
+                                        Image(systemName: "lock.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(BaumioTheme.secondaryText)
+                                    }
+                                }
+                                Text(tile.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(BaumioTheme.primaryText)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 110)
+                            .padding(.vertical, 8)
+                            .background(BaumioTheme.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: BaumioTheme.cardRadius, style: .continuous))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(tile.title)
+                    }
+                }
+                .padding(16)
+            }
+            .background(BaumioTheme.background)
+            .navigationTitle("Neu erfassen")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Abbrechen") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 

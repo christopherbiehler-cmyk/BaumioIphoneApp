@@ -6162,18 +6162,17 @@ struct PaywallView: View {
 
 struct TabCustomizationView: View {
     @Bindable var model: BaumioAppViewModel
-    @AppStorage("customTabSections") private var tabString = "Dashboard,Projekte,Termine,Dokumente"
+    @AppStorage("customTabSections") private var tabString = "Projekte,Termine"
     @Environment(\.dismiss) private var dismiss
 
     private static let pinnableOrder: [BaumioSection] = [
-        .dashboard, .projects, .trades, .schedule, .diary, .tasks,
+        .projects, .trades, .schedule, .diary, .tasks,
         .materials, .timeTracking, .handover, .documents, .costs,
         .offers, .defects, .funding, .taxes, .reviews
     ]
 
     private var pinned: [BaumioSection] {
-        tabString.split(separator: ",")
-            .compactMap { BaumioSection(rawValue: String($0)) }
+        TabBarLayout.storedSlots(from: tabString)
             .filter { Self.pinnableOrder.contains($0) }
     }
 
@@ -6195,14 +6194,14 @@ struct TabCustomizationView: View {
                     }
                 } header: {
                     HStack {
-                        Text("In der Tab-Leiste (\(pinned.count)/4)")
+                        Text("In der Tab-Leiste (\(pinned.count)/\(TabBarLayout.slotCount))")
                         Spacer()
                         Text("Halten zum Sortieren")
                             .font(.caption2)
                             .foregroundStyle(BaumioTheme.secondaryText)
                     }
                 } footer: {
-                    Text("Tippe auf einen Bereich, um ihn hinzuzufügen oder zu entfernen. \"Mehr\" ist immer der 5. Tab.")
+                    Text("Die Leiste lautet: Start, Platz 1, Neu erfassen (+), Platz 2, Mehr. Tippe auf einen Bereich, um ihn hinzuzufügen oder zu entfernen.")
                         .font(.caption)
                 }
 
@@ -6250,8 +6249,8 @@ struct TabCustomizationView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!isPinned && pinned.count >= 4)
-        .opacity(!isPinned && pinned.count >= 4 ? 0.4 : 1)
+        .disabled(!isPinned && pinned.count >= TabBarLayout.slotCount)
+        .opacity(!isPinned && pinned.count >= TabBarLayout.slotCount ? 0.4 : 1)
     }
 
     private func toggle(_ section: BaumioSection) {
@@ -6260,7 +6259,7 @@ struct TabCustomizationView: View {
             guard arr.count > 1 else { return } // mindestens 1 Tab behalten
             arr.remove(at: idx)
         } else {
-            guard arr.count < 4 else { return }
+            guard arr.count < TabBarLayout.slotCount else { return }
             arr.append(section)
         }
         save(arr)
@@ -6314,7 +6313,7 @@ struct HelpView: View {
                     ])
 
                     helpSection("App anpassen", entries: [
-                        ("square.grid.2x2", "Tab-Leiste anpassen", "Wähle frei, welche 4 Bereiche unten in der Tab-Leiste erscheinen. Alle anderen sind über 'Mehr' erreichbar."),
+                        ("square.grid.2x2", "Tab-Leiste anpassen", "Wähle frei, welche 2 Bereiche neben Start und dem Plus-Button unten erscheinen. Alle anderen sind über 'Mehr' erreichbar."),
                         ("crown", "Baumio Pro", "Schaltet PDF-Export, Förderungs-Tracker, Steuer-Übersicht, Mängel, Angebotsvergleich und mehr frei. Monatliches Abo, jederzeit über die Apple-Abo-Einstellungen kündbar.")
                     ])
                 }
