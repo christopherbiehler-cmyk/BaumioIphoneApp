@@ -675,6 +675,7 @@ struct AppleSignInButton: View {
 struct AuthView: View {
     @Bindable var model: BaumioAppViewModel
     @State private var mode: AuthMode = .login
+    @State private var showPassword = false
 
     enum AuthMode: String, CaseIterable, Identifiable {
         case login = "Einloggen"
@@ -710,9 +711,29 @@ struct AuthView: View {
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .accessibilityLabel("E-Mail-Adresse")
-                            SecureField("Passwort", text: $model.password)
+                            HStack(spacing: 8) {
+                                Group {
+                                    if showPassword {
+                                        TextField("Passwort", text: $model.password)
+                                            .textInputAutocapitalization(.never)
+                                            .autocorrectionDisabled()
+                                    } else {
+                                        SecureField("Passwort", text: $model.password)
+                                    }
+                                }
                                 .textContentType(mode == .login ? .password : .newPassword)
                                 .accessibilityLabel("Passwort")
+
+                                Button {
+                                    showPassword.toggle()
+                                } label: {
+                                    Image(systemName: showPassword ? "eye.slash" : "eye")
+                                        .foregroundStyle(BaumioTheme.secondaryText)
+                                        .frame(minWidth: 44, minHeight: 44)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(showPassword ? "Passwort verbergen" : "Passwort anzeigen")
+                            }
 
                             if let authError = model.authError {
                                 Text(authError)
@@ -3556,7 +3577,7 @@ struct OffersView: View {
 struct VisitenkarteScannerSheet: View {
     @Bindable var model: BaumioAppViewModel
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("ocrConsentGiven") private var consentGiven = false
+    private var consent: AIScanConsentService { AIScanConsentService.shared }
 
     enum Step { case consent, picking, scanning, confirming }
     @State private var step: Step = .consent
@@ -3600,7 +3621,11 @@ struct VisitenkarteScannerSheet: View {
                 }
             }
         }
-        .onAppear { if consentGiven { step = .picking } }
+        .onAppear { if consent.isGranted { step = .picking } }
+        // Serverstand kann nach dem Öffnen eintreffen (Zustimmung von Web oder früherer Installation).
+        .onChange(of: consent.isGranted) { _, granted in
+            if granted && step == .consent { step = .picking }
+        }
         .sheet(isPresented: $showingCamera) {
             CameraCapturePicker { data in
                 Task { await processImageData(data, mimeType: "image/jpeg") }
@@ -3615,10 +3640,10 @@ struct VisitenkarteScannerSheet: View {
                     .font(.system(size: 60)).foregroundStyle(BaumioTheme.accent)
                 Text("KI-Visitenkartenscan")
                     .font(.title2.bold())
-                Text("Das Bild wird zur Texterkennung einmalig an **Google Gemini** (USA) übertragen. Google verarbeitet das Bild und gibt die erkannten Felder zurück. Das Bild wird von Google nach der Verarbeitung nicht gespeichert.\n\nRechtsgrundlage: Vertragserfüllung (Art. 6 Abs. 1 lit. b DSGVO).")
+                Text(LocalizedStringKey(AIScanConsentText.body))
                     .font(.body).multilineTextAlignment(.center).foregroundStyle(BaumioTheme.secondaryText)
-                PrimaryButton(title: "Verstanden & fortfahren", systemImage: "checkmark") {
-                    consentGiven = true
+                PrimaryButton(title: AIScanConsentText.confirmButton, systemImage: "checkmark") {
+                    model.grantAIScanConsent()
                     step = .picking
                 }
             }
@@ -3760,7 +3785,7 @@ struct DocumentScannerSheet: View {
     let docType: DocType
     @Bindable var model: BaumioAppViewModel
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("ocrConsentGiven") private var consentGiven = false
+    private var consent: AIScanConsentService { AIScanConsentService.shared }
 
     @State private var step: Step = .consent
     @State private var pickerItem: PhotosPickerItem?
@@ -3820,7 +3845,11 @@ struct DocumentScannerSheet: View {
                 }
             }
         }
-        .onAppear { if consentGiven { step = .picking } }
+        .onAppear { if consent.isGranted { step = .picking } }
+        // Serverstand kann nach dem Öffnen eintreffen (Zustimmung von Web oder früherer Installation).
+        .onChange(of: consent.isGranted) { _, granted in
+            if granted && step == .consent { step = .picking }
+        }
         .sheet(isPresented: $showingCamera) {
             CameraCapturePicker { data in
                 Task { await processImageData(data, mimeType: "image/jpeg") }
@@ -3850,12 +3879,12 @@ struct DocumentScannerSheet: View {
                     .foregroundStyle(BaumioTheme.accent)
                 Text("KI-Dokumentenscan")
                     .font(.title2.bold())
-                Text("Das Bild wird zur Texterkennung einmalig an **Google Gemini** (USA) übertragen. Google verarbeitet das Bild und gibt die erkannten Felder zurück. Das Bild wird von Google nach der Verarbeitung nicht gespeichert.\n\nRechtsgrundlage: Vertragserfüllung (Art. 6 Abs. 1 lit. b DSGVO). Drittlandübertragung über EU-Standardvertragsklauseln.\n\nWeitere Infos in unserer Datenschutzerklärung.")
+                Text(LocalizedStringKey(AIScanConsentText.body))
                     .font(.body)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(BaumioTheme.secondaryText)
-                PrimaryButton(title: "Verstanden & fortfahren", systemImage: "checkmark") {
-                    consentGiven = true
+                PrimaryButton(title: AIScanConsentText.confirmButton, systemImage: "checkmark") {
+                    model.grantAIScanConsent()
                     step = .picking
                 }
             }
@@ -4759,6 +4788,8 @@ struct DefectsView: View {
     @State private var statusFilter = "Alle"
     @State private var searchText = ""
     @State private var isExportingWithFloorPlan = false
+    @State private var showingExportOptions = false
+    @State private var showingExportPaywall = false
 
     private var tradeOptions: [String] {
         let names = model.defects.map(\.trade).filter { !$0.isEmpty }
@@ -4792,6 +4823,16 @@ struct DefectsView: View {
                 }
             }
             .disabled(model.defects.isEmpty)
+
+            // Premium: nach Gewerk gruppierter Export mit Mail-Versand. Ohne Pro öffnet der Tap die Paywall.
+            SecondaryButton(title: "Mängelliste exportieren", systemImage: model.isPro ? "envelope" : "lock.fill") {
+                if model.isPro {
+                    showingExportOptions = true
+                } else {
+                    showingExportPaywall = true
+                }
+            }
+            .disabled(model.isPro && model.defects.isEmpty)
 
             if !model.floorPlans.isEmpty && !model.defects.filter({ $0.pinX != nil }).isEmpty {
                 SecondaryButton(
@@ -4911,6 +4952,12 @@ struct DefectsView: View {
         }
         .sheet(isPresented: $showingFloorPlan) {
             FloorPlanView(model: model)
+        }
+        .sheet(isPresented: $showingExportOptions) {
+            DefectExportSheet(model: model)
+        }
+        .sheet(isPresented: $showingExportPaywall) {
+            PaywallView(model: model)
         }
         .alert("Mangel löschen?", isPresented: Binding(get: { deletingDefect != nil }, set: { if !$0 { deletingDefect = nil } })) {
             Button("Abbrechen", role: .cancel) { deletingDefect = nil }
@@ -6379,6 +6426,7 @@ struct SettingsView: View {
     @State private var showingTeamOverview = false
     @State private var showingTabCustomizer = false
     @State private var showingHelp = false
+    @State private var showingRevokeAIConsent = false
     @State private var dsgvoExport: ShareableURL?
     @AppStorage("appearanceMode") private var appearanceRaw = AppearanceMode.dark.rawValue
     @Environment(\.requestReview) private var requestReview
@@ -6499,6 +6547,23 @@ struct SettingsView: View {
                 SettingsRow(icon: "person.text.rectangle", title: "DSGVO-Export", subtitle: "Alle deine Daten als Textdatei exportieren")
             }
             .buttonStyle(.plain)
+
+            if AIScanConsentService.shared.isGranted {
+                Button {
+                    showingRevokeAIConsent = true
+                } label: {
+                    SettingsRow(icon: "sparkles", title: "KI-Scan-Einwilligung widerrufen", subtitle: "Rechnungen, Angebote und Visitenkarten nicht mehr per KI scannen")
+                }
+                .buttonStyle(.plain)
+                .confirmationDialog("KI-Scan-Einwilligung widerrufen?", isPresented: $showingRevokeAIConsent, titleVisibility: .visible) {
+                    Button("Einwilligung widerrufen", role: .destructive) {
+                        model.revokeAIScanConsent()
+                    }
+                    Button("Abbrechen", role: .cancel) {}
+                } message: {
+                    Text("Der KI-Scan ist danach gesperrt, bis du erneut zustimmst.")
+                }
+            }
 
             Button {
                 model.scheduleLocalNotifications()

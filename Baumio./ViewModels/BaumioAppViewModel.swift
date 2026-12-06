@@ -84,6 +84,11 @@ final class BaumioAppViewModel {
         reviews = DemoData.reviews
         selectedProject = DemoData.projects.first
 
+        // Kauf, Wiederherstellen oder Verlängerung → Server prüft die Transaktion und setzt profiles.plan.
+        store.onEntitlementChanged = { [weak self] in
+            await self?.syncEntitlementToServer()
+        }
+
         if !supabase.isConfigured {
             authInfo = "Demo-Modus: Supabase ist vorbereitet, aber noch nicht konfiguriert."
         } else if SessionStore.load()?.refreshToken != nil {
@@ -305,6 +310,7 @@ final class BaumioAppViewModel {
             await DeviceRegistrationService.shared.resetThrottle()
         }
         store.reset()
+        AIScanConsentService.shared.resetLocal()
         UserDefaults.standard.removeObject(forKey: "favoriteFirmsData")
         UserDefaults.standard.removeObject(forKey: "baumio.displayName")
         UserDefaults.standard.removeObject(forKey: "notificationsEnabled")
@@ -353,6 +359,29 @@ final class BaumioAppViewModel {
     func registerDeviceIfNeeded(force: Bool = false) {
         guard let accessToken = supabaseSession?.accessToken else { return }
         Task { await DeviceRegistrationService.shared.register(accessToken: accessToken, force: force) }
+    }
+
+    // MARK: - KI-Scan-Einwilligung
+
+    /// Erteilt die Einwilligung (lokal sofort, Server im Hintergrund).
+    func grantAIScanConsent() {
+        AIScanConsentService.shared.grant()
+        syncAIScanConsent()
+    }
+
+    /// Widerruft die Einwilligung (lokal sofort, Server im Hintergrund).
+    func revokeAIScanConsent() {
+        AIScanConsentService.shared.revoke()
+        syncAIScanConsent()
+    }
+
+    /// Sendet offene Entscheidungen nach und übernimmt den Serverstand (nach Login, Start und Rückkehr in den Vordergrund).
+    func syncAIScanConsent() {
+        guard supabaseSession != nil, supabase.isConfigured else { return }
+        Task {
+            guard let token = try? await validAccessToken() else { return }
+            await AIScanConsentService.shared.sync(accessToken: token)
+        }
     }
 
     private func persistSession() {
@@ -479,6 +508,27 @@ final class BaumioAppViewModel {
             profilePlan = try await supabase.fetchPlan(userID: userID, accessToken: token)
         } catch {
             // Profil noch nicht angelegt o. Ä. – Pro bleibt beim App-Abo-Status.
+        }
+
+        // Läuft das Abo lokal, der Server kennt es aber nicht (z. B. Verlängerung ohne Server-Benachrichtigung),
+        // einmal nachmelden. Die Funktion lässt Geschenke und Stripe unangetastet.
+        if store.isSubscribed, profilePlan == "free" {
+            await syncEntitlementToServer()
+        }
+    }
+
+    /// Meldet die aktuelle Pro-Transaktion an den Server (`verify-apple-transaction`) und lädt danach den Plan neu.
+    /// Fehler werden geloggt, stören aber den Kauf nicht: `isPro` gilt lokal weiter über StoreKit.
+    func syncEntitlementToServer() async {
+        guard supabase.isConfigured, supabaseSession?.user?.id != nil, let jws = await store.currentTransactionJWS() else { return }
+        do {
+            let token = try await validAccessToken()
+            try await supabase.verifyAppleTransaction(jws: jws, accessToken: token)
+            if let userID = supabaseSession?.user?.id {
+                profilePlan = try await supabase.fetchPlan(userID: userID, accessToken: token)
+            }
+        } catch {
+            ErrorLogger.report(error, context: "store.verify-apple-transaction", level: .warn)
         }
     }
 
@@ -1603,6 +1653,7 @@ final class BaumioAppViewModel {
     }
 
     func scanVisitenkarte(imageData: Data, mimeType: String) async throws -> VisitenkarteScanResult {
+        guard AIScanConsentService.shared.isGranted else { throw AIScanConsentError.missing }
         let context = try await supabaseContext()
         return try await supabase.scanVisitenkarte(imageData: imageData, mimeType: mimeType, accessToken: context.accessToken)
     }
@@ -1851,12 +1902,14 @@ final class BaumioAppViewModel {
     // MARK: - KI-Dokumentenscan
 
     func scanRechnung(imageData: Data, mimeType: String) async throws -> RechnungScanResult {
+        guard AIScanConsentService.shared.isGranted else { throw AIScanConsentError.missing }
         let context = try await supabaseContext()
         let jws = await store.currentTransactionJWS()
         return try await supabase.scanRechnung(imageData: imageData, mimeType: mimeType, accessToken: context.accessToken, transactionJWS: jws)
     }
 
     func scanAngebot(imageData: Data, mimeType: String) async throws -> AngebotScanResult {
+        guard AIScanConsentService.shared.isGranted else { throw AIScanConsentError.missing }
         let context = try await supabaseContext()
         let jws = await store.currentTransactionJWS()
         return try await supabase.scanAngebot(imageData: imageData, mimeType: mimeType, accessToken: context.accessToken, transactionJWS: jws)

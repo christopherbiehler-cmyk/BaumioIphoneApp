@@ -21,6 +21,10 @@ final class StoreManager {
     /// (`appAccountToken`). Ältere Käufe ohne Token bleiben für alle Konten gültig.
     var accountToken: UUID?
 
+    /// Wird aufgerufen, nachdem sich die Berechtigung geändert hat (Kauf, Wiederherstellen, Verlängerung).
+    /// Die App meldet die signierte Transaktion dann an den Server, der das Abo prüft und `profiles.plan` setzt.
+    var onEntitlementChanged: (() async -> Void)?
+
     private var updatesTask: Task<Void, Never>?
 
     init() {
@@ -107,6 +111,7 @@ final class StoreManager {
                 case .verified(let tx):
                     await tx.finish()
                     await refreshSubscriptionStatus()
+                    await onEntitlementChanged?()
                     return isSubscribed
                 }
             case .pending:
@@ -134,6 +139,7 @@ final class StoreManager {
             return
         }
         await refreshSubscriptionStatus()
+        await onEntitlementChanged?()
         infoMessage = isSubscribed ? "Dein Abo wurde wiederhergestellt." : "Es wurden keine aktiven Käufe für dieses Konto gefunden."
     }
 
@@ -184,6 +190,7 @@ final class StoreManager {
         Task { [weak self] in
             for await _ in Transaction.updates {
                 await self?.refreshSubscriptionStatus()
+                await self?.onEntitlementChanged?()
             }
         }
     }
