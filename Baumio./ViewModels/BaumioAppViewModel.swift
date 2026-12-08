@@ -68,6 +68,7 @@ final class BaumioAppViewModel {
     private var loadDetailsTask: Task<Void, Error>?
     /// Laufende Token-Erneuerung – parallele Aufrufe teilen sich eine Anfrage (Refresh-Tokens rotieren).
     private var refreshTask: Task<Void, Error>?
+    private var isTouchingPlatform = false
 
     init() {
         projects = DemoData.projects
@@ -83,6 +84,11 @@ final class BaumioAppViewModel {
         funding = DemoData.funding
         reviews = DemoData.reviews
         selectedProject = DemoData.projects.first
+
+        // Kauf, Wiederherstellen oder Verlängerung → Server prüft die Transaktion und setzt profiles.plan.
+        store.onEntitlementChanged = { [weak self] snapshot in
+            await self?.syncEntitlementToServer(snapshot)
+        }
 
         if !supabase.isConfigured {
             authInfo = "Demo-Modus: Supabase ist vorbereitet, aber noch nicht konfiguriert."
@@ -305,6 +311,7 @@ final class BaumioAppViewModel {
             await DeviceRegistrationService.shared.resetThrottle()
         }
         store.reset()
+        AIScanConsentService.shared.resetLocal()
         UserDefaults.standard.removeObject(forKey: "favoriteFirmsData")
         UserDefaults.standard.removeObject(forKey: "baumio.displayName")
         UserDefaults.standard.removeObject(forKey: "notificationsEnabled")
@@ -353,6 +360,29 @@ final class BaumioAppViewModel {
     func registerDeviceIfNeeded(force: Bool = false) {
         guard let accessToken = supabaseSession?.accessToken else { return }
         Task { await DeviceRegistrationService.shared.register(accessToken: accessToken, force: force) }
+    }
+
+    // MARK: - KI-Scan-Einwilligung
+
+    /// Erteilt die Einwilligung (lokal sofort, Server im Hintergrund).
+    func grantAIScanConsent() {
+        AIScanConsentService.shared.grant()
+        syncAIScanConsent()
+    }
+
+    /// Widerruft die Einwilligung (lokal sofort, Server im Hintergrund).
+    func revokeAIScanConsent() {
+        AIScanConsentService.shared.revoke()
+        syncAIScanConsent()
+    }
+
+    /// Sendet offene Entscheidungen nach und übernimmt den Serverstand (nach Login, Start und Rückkehr in den Vordergrund).
+    func syncAIScanConsent() {
+        guard supabaseSession != nil, supabase.isConfigured else { return }
+        Task {
+            guard let token = try? await validAccessToken() else { return }
+            await AIScanConsentService.shared.sync(accessToken: token)
+        }
     }
 
     private func persistSession() {
@@ -418,6 +448,7 @@ final class BaumioAppViewModel {
         do {
             setSession(try await supabase.signInWithApple(idToken: idToken, nonce: nonce))
             persistSession()
+            await markAppleSignupSource()
             clearLocalData()
             try await loadProjects()
             await refreshProStatus()
@@ -479,6 +510,66 @@ final class BaumioAppViewModel {
             profilePlan = try await supabase.fetchPlan(userID: userID, accessToken: token)
         } catch {
             // Profil noch nicht angelegt o. Ä. – Pro bleibt beim App-Abo-Status.
+        }
+
+        // Läuft das Abo lokal, der Server kennt es aber nicht (z. B. Verlängerung ohne Server-Benachrichtigung),
+        // einmal nachmelden. Die Funktion lässt Geschenke und Stripe unangetastet.
+        if store.isSubscribed, profilePlan == "free" {
+            await syncEntitlementToServer()
+        }
+    }
+
+    /// Meldet die Pro-Transaktion still an den Server (`verify-apple-transaction`) und lädt danach den Plan neu.
+    /// Gedrosselt (12 h je `originalTransactionID`, neue Transaktions-ID sofort). Ohne `snapshot` gilt die aktuelle Berechtigung.
+    /// Fehler werden nur geloggt, nie angezeigt: `isPro` gilt lokal weiter über StoreKit.
+    func syncEntitlementToServer(_ snapshot: StoreTransactionSnapshot? = nil) async {
+        guard supabase.isConfigured, supabaseSession?.user?.id != nil else { return }
+        guard let transaction = await resolveTransaction(snapshot), store.shouldReport(transaction) else { return }
+        do {
+            let token = try await validAccessToken()
+            try await supabase.verifyAppleTransaction(jws: transaction.jws, accessToken: token)
+            store.markReported(transaction)
+            if let userID = supabaseSession?.user?.id {
+                profilePlan = try await supabase.fetchPlan(userID: userID, accessToken: token)
+            }
+        } catch {
+            ErrorLogger.report(error, context: "store.verify-apple-transaction", level: .warn)
+        }
+    }
+
+    private func resolveTransaction(_ snapshot: StoreTransactionSnapshot?) async -> StoreTransactionSnapshot? {
+        if let snapshot { return snapshot }
+        return await store.currentProTransaction()
+    }
+
+    /// Meldet die Nutzung der iOS-App (`touch_platform`, für „Nach 7 Tagen aktiv“), höchstens alle 6 Stunden.
+    /// Fehler werden nur geloggt.
+    func touchPlatformIfNeeded() {
+        guard supabase.isConfigured, !isTouchingPlatform, let userID = supabaseSession?.user?.id else { return }
+        let key = ReportThrottle.platformKey(userID: userID)
+        let throttle = ReportThrottle()
+        guard throttle.shouldSend(key: key, interval: ReportThrottle.platformInterval) else { return }
+        isTouchingPlatform = true
+        Task {
+            defer { isTouchingPlatform = false }
+            do {
+                let token = try await validAccessToken()
+                try await supabase.touchPlatform(accessToken: token)
+                throttle.markSent(key: key)
+            } catch {
+                ErrorLogger.report(error, context: "usage.touch_platform", level: .warn)
+            }
+        }
+    }
+
+    /// Nach „Mit Apple anmelden“: Registrierungsquelle auf „ios“ setzen, falls noch leer. Fehler werden nur geloggt.
+    private func markAppleSignupSource() async {
+        guard let userID = supabaseSession?.user?.id else { return }
+        do {
+            let token = try await validAccessToken()
+            try await supabase.setSignupSourceIfEmpty(userID: userID, accessToken: token)
+        } catch {
+            ErrorLogger.report(error, context: "signup.source", level: .warn)
         }
     }
 
@@ -1603,6 +1694,7 @@ final class BaumioAppViewModel {
     }
 
     func scanVisitenkarte(imageData: Data, mimeType: String) async throws -> VisitenkarteScanResult {
+        guard AIScanConsentService.shared.isGranted else { throw AIScanConsentError.missing }
         let context = try await supabaseContext()
         return try await supabase.scanVisitenkarte(imageData: imageData, mimeType: mimeType, accessToken: context.accessToken)
     }
@@ -1851,12 +1943,14 @@ final class BaumioAppViewModel {
     // MARK: - KI-Dokumentenscan
 
     func scanRechnung(imageData: Data, mimeType: String) async throws -> RechnungScanResult {
+        guard AIScanConsentService.shared.isGranted else { throw AIScanConsentError.missing }
         let context = try await supabaseContext()
         let jws = await store.currentTransactionJWS()
         return try await supabase.scanRechnung(imageData: imageData, mimeType: mimeType, accessToken: context.accessToken, transactionJWS: jws)
     }
 
     func scanAngebot(imageData: Data, mimeType: String) async throws -> AngebotScanResult {
+        guard AIScanConsentService.shared.isGranted else { throw AIScanConsentError.missing }
         let context = try await supabaseContext()
         let jws = await store.currentTransactionJWS()
         return try await supabase.scanAngebot(imageData: imageData, mimeType: mimeType, accessToken: context.accessToken, transactionJWS: jws)

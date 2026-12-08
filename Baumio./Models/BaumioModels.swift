@@ -288,6 +288,8 @@ struct DefectItem: Identifiable, Hashable {
     var pinX: Double? = nil
     var pinY: Double? = nil
     var floorPlanID: UUID? = nil
+    /// Erstelldatum aus dem Backend (nil bei lokal/Demo erzeugten Mängeln).
+    var createdAt: Date? = nil
 }
 
 enum TimeLogCategory: String, CaseIterable, Identifiable {

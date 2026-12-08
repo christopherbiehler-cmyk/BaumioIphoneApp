@@ -1,6 +1,15 @@
 import Foundation
 import StoreKit
 
+/// Signierte Pro-Transaktion mit den IDs, die die Drosselung der Server-Meldung braucht.
+nonisolated struct StoreTransactionSnapshot: Sendable, Equatable {
+    let jws: String
+    let transactionID: UInt64
+    let originalTransactionID: UInt64
+
+    var throttleKey: String { ReportThrottle.transactionKey(originalTransactionID: originalTransactionID) }
+}
+
 /// Verwaltet das Pro-Abo über StoreKit 2 (In-App-Käufe).
 /// Apple verlangt, dass digitale Abos in der App ausschließlich über In-App-Käufe laufen.
 @MainActor
@@ -20,6 +29,13 @@ final class StoreManager {
     /// Supabase-User-ID des angemeldeten Kontos. Ein Abo zählt nur für das Konto, mit dem es gekauft wurde
     /// (`appAccountToken`). Ältere Käufe ohne Token bleiben für alle Konten gültig.
     var accountToken: UUID?
+
+    /// Wird aufgerufen, nachdem sich die Berechtigung geändert hat (Kauf, Wiederherstellen, Verlängerung).
+    /// Die App meldet die signierte Transaktion dann still an den Server, der das Abo prüft und `profiles.plan` setzt.
+    /// `snapshot` ist die auslösende Transaktion; bei `nil` (z. B. Wiederherstellen) gilt die aktuelle Berechtigung.
+    var onEntitlementChanged: ((StoreTransactionSnapshot?) async -> Void)?
+
+    private let throttle = ReportThrottle()
 
     private var updatesTask: Task<Void, Never>?
 
@@ -107,6 +123,8 @@ final class StoreManager {
                 case .verified(let tx):
                     await tx.finish()
                     await refreshSubscriptionStatus()
+                    // Neue Transaktions-ID → die Drosselung greift nicht, der Kauf wird sofort gemeldet.
+                    await onEntitlementChanged?(snapshot(of: verification))
                     return isSubscribed
                 }
             case .pending:
@@ -134,6 +152,7 @@ final class StoreManager {
             return
         }
         await refreshSubscriptionStatus()
+        await onEntitlementChanged?(nil)
         infoMessage = isSubscribed ? "Dein Abo wurde wiederhergestellt." : "Es wurden keine aktiven Käufe für dieses Konto gefunden."
     }
 
@@ -148,6 +167,29 @@ final class StoreManager {
             }
         }
         return nil
+    }
+
+    /// Aktuelle Pro-Transaktion samt IDs (für die Server-Meldung).
+    func currentProTransaction() async -> StoreTransactionSnapshot? {
+        for await result in Transaction.currentEntitlements {
+            if case .verified(let transaction) = result,
+               transaction.productID == Self.proProductID,
+               transaction.revocationDate == nil,
+               belongsToCurrentAccount(transaction) {
+                return snapshot(of: result)
+            }
+        }
+        return nil
+    }
+
+    /// Ob die Transaktion jetzt an den Server gemeldet werden soll: höchstens alle 12 Stunden je
+    /// `originalTransactionID`, eine neue Transaktions-ID (Kauf, Verlängerung, Ende der Testphase) sofort.
+    func shouldReport(_ snapshot: StoreTransactionSnapshot, now: Date = Date()) -> Bool {
+        throttle.shouldSend(key: snapshot.throttleKey, id: snapshot.transactionID, interval: ReportThrottle.transactionInterval, now: now)
+    }
+
+    func markReported(_ snapshot: StoreTransactionSnapshot, now: Date = Date()) {
+        throttle.markSent(key: snapshot.throttleKey, id: snapshot.transactionID, now: now)
     }
 
     /// Prüft die aktuell gültigen Berechtigungen und setzt `isSubscribed`.
@@ -180,10 +222,25 @@ final class StoreManager {
         return owner == accountToken
     }
 
+    private func snapshot(of result: VerificationResult<Transaction>) -> StoreTransactionSnapshot? {
+        guard case .verified(let transaction) = result, transaction.productID == Self.proProductID else { return nil }
+        return StoreTransactionSnapshot(
+            jws: result.jwsRepresentation,
+            transactionID: transaction.id,
+            originalTransactionID: transaction.originalID
+        )
+    }
+
     private func observeTransactionUpdates() -> Task<Void, Never> {
         Task { [weak self] in
-            for await _ in Transaction.updates {
+            for await result in Transaction.updates {
+                // Nur verifizierte Updates dieses Produkts werden gemeldet und abgeschlossen.
+                let snapshot = await self?.snapshot(of: result)
+                if snapshot != nil, case .verified(let transaction) = result {
+                    await transaction.finish()
+                }
                 await self?.refreshSubscriptionStatus()
+                await self?.onEntitlementChanged?(snapshot)
             }
         }
     }

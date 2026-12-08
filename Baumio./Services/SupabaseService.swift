@@ -887,10 +887,12 @@ struct SupabaseDefectRow: Decodable, Sendable {
     let severity: String?
     let importance: String?
     let floorPlanID: UUID?
+    let createdAt: String?
 
     enum CodingKeys: String, CodingKey {
         case id, description, status, severity, importance
         case floorPlanID = "floor_plan_id"
+        case createdAt = "created_at"
     }
 
     var appDefect: DefectItem {
@@ -910,8 +912,15 @@ struct SupabaseDefectRow: Decodable, Sendable {
             importance: importance ?? "wichtig",
             pinX: pinX,
             pinY: pinY,
-            floorPlanID: floorPlanID
+            floorPlanID: floorPlanID,
+            createdAt: createdAt.flatMap { Self.parseDate($0) }
         )
+    }
+
+    private static func parseDate(_ raw: String) -> Date? {
+        let withFraction = ISO8601DateFormatter()
+        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return withFraction.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
     }
 }
 
@@ -1754,9 +1763,58 @@ struct SupabaseService: Sendable {
         return try await decode(request: request, logLevel: .warn)
     }
 
+    /// Speichert Erteilung oder Widerruf der KI-Scan-Einwilligung über die RPC `set_ai_scan_consent`.
+    func setAIScanConsent(granted: Bool, consentVersion: Int, textVersion: String, accessToken: String) async throws {
+        struct Params: Encodable {
+            let pGranted: Bool, pConsentVersion: Int, pTextVersion: String, pSource: String
+            enum CodingKeys: String, CodingKey {
+                case pGranted = "p_granted", pConsentVersion = "p_consent_version"
+                case pTextVersion = "p_text_version", pSource = "p_source"
+            }
+        }
+        let endpoint = try endpoint(path: "rest/v1/rpc/set_ai_scan_consent")
+        var request = try restRequest(endpoint: endpoint, method: "POST", accessToken: accessToken)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = try JSONEncoder().encode(Params(pGranted: granted, pConsentVersion: consentVersion, pTextVersion: textVersion, pSource: "ios"))
+        let _: EmptySupabaseResponse = try await decode(request: request, logLevel: .warn)
+    }
+
+    /// Liest den Einwilligungsstand des angemeldeten Nutzers aus der View `my_ai_scan_consent` (nil = keine Entscheidung).
+    func fetchAIScanConsent(accessToken: String) async throws -> AIScanConsentRow? {
+        let endpoint = try endpoint(path: "rest/v1/my_ai_scan_consent", query: [
+            URLQueryItem(name: "select", value: "*"),
+            URLQueryItem(name: "limit", value: "1")
+        ])
+        let rows: [AIScanConsentRow] = try await sendRest(endpoint: endpoint, method: "GET", accessToken: accessToken)
+        return rows.first
+    }
+
     func signInWithApple(idToken: String, nonce: String) async throws -> SupabaseSession {
         let endpoint = try endpoint(path: "auth/v1/token", query: [URLQueryItem(name: "grant_type", value: "id_token")])
         return try await sendAuth(endpoint: endpoint, body: AppleTokenRequest(idToken: idToken, nonce: nonce))
+    }
+
+    /// Meldet die Nutzung der iOS-App über die RPC `touch_platform` (setzt `last_seen_ios_at`). Sendet nur das Kennzeichen.
+    func touchPlatform(accessToken: String) async throws {
+        struct Params: Encodable { let p: String }
+        let endpoint = try endpoint(path: "rest/v1/rpc/touch_platform")
+        var request = try restRequest(endpoint: endpoint, method: "POST", accessToken: accessToken)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = try JSONEncoder().encode(Params(p: "ios"))
+        let _: EmptySupabaseResponse = try await decode(request: request, logLevel: .warn)
+    }
+
+    /// Setzt `profiles.signup_source` auf „ios“, falls noch leer (Registrierung über „Mit Apple anmelden“).
+    /// Bestehende Werte bleiben unberührt (`signup_source=is.null`).
+    func setSignupSourceIfEmpty(userID: UUID, accessToken: String) async throws {
+        struct Patch: Encodable { let signupSource: String; enum CodingKeys: String, CodingKey { case signupSource = "signup_source" } }
+        let endpoint = try endpoint(path: "rest/v1/profiles", query: [
+            URLQueryItem(name: "id", value: "eq.\(userID.uuidString)"),
+            URLQueryItem(name: "signup_source", value: "is.null")
+        ])
+        let _: EmptySupabaseResponse = try await sendRest(endpoint: endpoint, method: "PATCH", accessToken: accessToken, body: Patch(signupSource: "ios"), prefer: "return=minimal")
     }
 
     /// Liest den Plan aus `profiles.plan` und gibt ihn als String zurück ("free", "pro", "business").
@@ -1767,6 +1825,25 @@ struct SupabaseService: Sendable {
         ])
         let rows: [SupabaseProfileRow] = try await sendRest(endpoint: endpoint, method: "GET", accessToken: accessToken)
         return rows.first?.plan ?? "free"
+    }
+
+    /// Meldet die signierte StoreKit-2-Transaktion (JWS) an die Edge Function `verify-apple-transaction`.
+    /// Der Server prüft die Signatur gegen Apples Zertifikatskette und die Bindung an dieses Konto
+    /// (`appAccountToken`) und setzt erst dann `profiles.plan`. Fehler wirft die Methode, der Aufrufer loggt sie.
+    func verifyAppleTransaction(jws: String, accessToken: String) async throws {
+        guard let config, config.isConfigured else { throw SupabaseError.notConfigured }
+        var request = URLRequest(url: try endpoint(path: "functions/v1/verify-apple-transaction"))
+        request.httpMethod = "POST"
+        request.setValue(config.anonKey, forHTTPHeaderField: "apikey")
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["signedTransaction": jws])
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let text = String(data: data, encoding: .utf8) ?? ""
+            throw NSError(domain: "verify-apple-transaction", code: status, userInfo: [NSLocalizedDescriptionKey: "HTTP \(status) \(text.prefix(200))"])
+        }
     }
 
     /// Lädt alle Projektmitglieder, die dieser Nutzer eingeladen hat (projektübergreifend, für Business-Team-Übersicht).
@@ -1816,7 +1893,7 @@ struct SupabaseService: Sendable {
         async let materials: [SupabaseMaterialRow] = fetchRows("materials", projectID: projectID, accessToken: accessToken, select: "id,name,quantity,unit,supplier,article_number,price_estimated,price_actual,status,notes")
         async let costs: [SupabaseCostRow] = fetchRows("costs", projectID: projectID, accessToken: accessToken, select: "id,description,category,amount,planned_amount,status,invoice_number,notes,invoice_date,due_date,labor_amount,machine_amount,travel_amount,warranty_end,payment_date,supplier")
         async let quotes: [SupabaseQuoteRow] = fetchRows("quotes", projectID: projectID, accessToken: accessToken, select: "id,title,company,amount,valid_until,notes,is_selected,scope,quote_status")
-        async let defects: [SupabaseDefectRow] = fetchRows("defects", projectID: projectID, accessToken: accessToken, select: "id,description,status,severity,importance,floor_plan_id")
+        async let defects: [SupabaseDefectRow] = fetchRows("defects", projectID: projectID, accessToken: accessToken, select: "id,description,status,severity,importance,floor_plan_id,created_at")
         async let floorPlans: [SupabaseFloorPlanRow] = fetchRows("floor_plans", projectID: projectID, accessToken: accessToken, select: "id,project_id,label,storage_path,sort_order")
         async let diary: [SupabaseDiaryRow] = fetchRows("diary_entries", projectID: projectID, accessToken: accessToken, select: "id,date,weather,notes,present_trades")
         async let documents: [SupabaseDocumentRow] = fetchRows("documents", projectID: projectID, accessToken: accessToken, select: "id,name,doc_type,storage_path,file_size,created_at")
@@ -2030,7 +2107,7 @@ struct SupabaseService: Sendable {
         }
         guard let httpResponse = response as? HTTPURLResponse else { throw SupabaseError.invalidResponse }
         guard 200..<300 ~= httpResponse.statusCode else {
-            if httpResponse.statusCode == 401 { throw SupabaseError.unauthorized }
+            if httpResponse.statusCode == 401 && !isAuthEndpoint { throw SupabaseError.unauthorized }
             let errResponse = try? JSONDecoder().decode(SupabaseErrorResponse.self, from: data)
             let message = errResponse?.bestMessage ?? "Supabase-Fehler: HTTP \(httpResponse.statusCode)"
             // Falsche Eingaben bei Login/Registrierung sind keine App-Fehler.
@@ -2042,8 +2119,12 @@ struct SupabaseService: Sendable {
             switch message.lowercased() {
             case let m where m.contains("invalid login credentials") || m.contains("invalid_credentials"):
                 friendlyMessage = "E-Mail oder Passwort ist falsch."
-            case let m where m.contains("email not confirmed"):
+            case let m where m.contains("email not confirmed") || m.contains("email_not_confirmed"):
                 friendlyMessage = "Bitte bestätige zuerst deine E-Mail-Adresse."
+            case let m where m.contains("weak_password") || m.contains("password should") || m.contains("password is too"):
+                friendlyMessage = "Das Passwort ist zu schwach. Bitte wähle mindestens 6 Zeichen, am besten mit Groß-/Kleinbuchstaben, Zahlen und Sonderzeichen."
+            case let m where m.contains("user_already_exists") || m.contains("already registered") || m.contains("already been registered"):
+                friendlyMessage = "Diese E-Mail-Adresse ist bereits registriert. Bitte melde dich an."
             case let m where m.contains("user not found"):
                 friendlyMessage = "Kein Konto mit dieser E-Mail gefunden."
             case let m where m.contains("too many requests") || m.contains("rate limit"):
@@ -2066,8 +2147,16 @@ struct SupabaseService: Sendable {
             // Supabase returns HTTP 200 with a user object (no access_token) when email confirmation is required
             if httpResponse.statusCode == 200,
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               json["user"] != nil, json["access_token"] == nil {
-                throw SupabaseError.emailConfirmationRequired
+               json["access_token"] == nil {
+                // Nutzerobjekt liegt je nach Konfiguration unter "user" oder direkt auf oberster Ebene
+                let userObject = (json["user"] as? [String: Any]) ?? (json["id"] != nil ? json : nil)
+                if let userObject {
+                    // Supabase verschleiert bestehende Konten: Nutzer ohne Identitäten = E-Mail bereits registriert
+                    if let identities = userObject["identities"] as? [Any], identities.isEmpty {
+                        throw SupabaseError.requestFailed("Diese E-Mail-Adresse ist bereits registriert. Bitte melde dich an.")
+                    }
+                    throw SupabaseError.emailConfirmationRequired
+                }
             }
             ErrorLogger.report(error, context: context + ".decode", level: logLevel, url: logURL)
             throw SupabaseError.invalidResponse
@@ -2171,12 +2260,19 @@ private struct SupabaseErrorResponse: Decodable {
     let message: String?
     let errorDescription: String?   // Auth-Endpunkte nutzen "error_description"
     let error: String?              // Fallback: "error"-Feld
+    let msg: String?                // GoTrue (Supabase Auth) liefert Fehler als "msg"
+    let errorCode: String?          // z. B. "weak_password", "user_already_exists"
     enum CodingKeys: String, CodingKey {
         case message
         case errorDescription = "error_description"
         case error
+        case msg
+        case errorCode = "error_code"
     }
-    var bestMessage: String? { message ?? errorDescription ?? error }
+    var bestMessage: String? {
+        let text = [errorCode, message, msg, errorDescription, error].compactMap { $0 }.joined(separator: " ")
+        return text.isEmpty ? nil : text
+    }
 }
 private struct EmptySupabaseResponse: Decodable {}
 
