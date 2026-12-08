@@ -68,6 +68,7 @@ final class BaumioAppViewModel {
     private var loadDetailsTask: Task<Void, Error>?
     /// Laufende Token-Erneuerung – parallele Aufrufe teilen sich eine Anfrage (Refresh-Tokens rotieren).
     private var refreshTask: Task<Void, Error>?
+    private var isTouchingPlatform = false
 
     init() {
         projects = DemoData.projects
@@ -85,8 +86,8 @@ final class BaumioAppViewModel {
         selectedProject = DemoData.projects.first
 
         // Kauf, Wiederherstellen oder Verlängerung → Server prüft die Transaktion und setzt profiles.plan.
-        store.onEntitlementChanged = { [weak self] in
-            await self?.syncEntitlementToServer()
+        store.onEntitlementChanged = { [weak self] snapshot in
+            await self?.syncEntitlementToServer(snapshot)
         }
 
         if !supabase.isConfigured {
@@ -447,6 +448,7 @@ final class BaumioAppViewModel {
         do {
             setSession(try await supabase.signInWithApple(idToken: idToken, nonce: nonce))
             persistSession()
+            await markAppleSignupSource()
             clearLocalData()
             try await loadProjects()
             await refreshProStatus()
@@ -517,18 +519,57 @@ final class BaumioAppViewModel {
         }
     }
 
-    /// Meldet die aktuelle Pro-Transaktion an den Server (`verify-apple-transaction`) und lädt danach den Plan neu.
-    /// Fehler werden geloggt, stören aber den Kauf nicht: `isPro` gilt lokal weiter über StoreKit.
-    func syncEntitlementToServer() async {
-        guard supabase.isConfigured, supabaseSession?.user?.id != nil, let jws = await store.currentTransactionJWS() else { return }
+    /// Meldet die Pro-Transaktion still an den Server (`verify-apple-transaction`) und lädt danach den Plan neu.
+    /// Gedrosselt (12 h je `originalTransactionID`, neue Transaktions-ID sofort). Ohne `snapshot` gilt die aktuelle Berechtigung.
+    /// Fehler werden nur geloggt, nie angezeigt: `isPro` gilt lokal weiter über StoreKit.
+    func syncEntitlementToServer(_ snapshot: StoreTransactionSnapshot? = nil) async {
+        guard supabase.isConfigured, supabaseSession?.user?.id != nil else { return }
+        guard let transaction = await resolveTransaction(snapshot), store.shouldReport(transaction) else { return }
         do {
             let token = try await validAccessToken()
-            try await supabase.verifyAppleTransaction(jws: jws, accessToken: token)
+            try await supabase.verifyAppleTransaction(jws: transaction.jws, accessToken: token)
+            store.markReported(transaction)
             if let userID = supabaseSession?.user?.id {
                 profilePlan = try await supabase.fetchPlan(userID: userID, accessToken: token)
             }
         } catch {
             ErrorLogger.report(error, context: "store.verify-apple-transaction", level: .warn)
+        }
+    }
+
+    private func resolveTransaction(_ snapshot: StoreTransactionSnapshot?) async -> StoreTransactionSnapshot? {
+        if let snapshot { return snapshot }
+        return await store.currentProTransaction()
+    }
+
+    /// Meldet die Nutzung der iOS-App (`touch_platform`, für „Nach 7 Tagen aktiv“), höchstens alle 6 Stunden.
+    /// Fehler werden nur geloggt.
+    func touchPlatformIfNeeded() {
+        guard supabase.isConfigured, !isTouchingPlatform, let userID = supabaseSession?.user?.id else { return }
+        let key = ReportThrottle.platformKey(userID: userID)
+        let throttle = ReportThrottle()
+        guard throttle.shouldSend(key: key, interval: ReportThrottle.platformInterval) else { return }
+        isTouchingPlatform = true
+        Task {
+            defer { isTouchingPlatform = false }
+            do {
+                let token = try await validAccessToken()
+                try await supabase.touchPlatform(accessToken: token)
+                throttle.markSent(key: key)
+            } catch {
+                ErrorLogger.report(error, context: "usage.touch_platform", level: .warn)
+            }
+        }
+    }
+
+    /// Nach „Mit Apple anmelden“: Registrierungsquelle auf „ios“ setzen, falls noch leer. Fehler werden nur geloggt.
+    private func markAppleSignupSource() async {
+        guard let userID = supabaseSession?.user?.id else { return }
+        do {
+            let token = try await validAccessToken()
+            try await supabase.setSignupSourceIfEmpty(userID: userID, accessToken: token)
+        } catch {
+            ErrorLogger.report(error, context: "signup.source", level: .warn)
         }
     }
 

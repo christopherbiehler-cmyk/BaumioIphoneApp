@@ -1795,6 +1795,28 @@ struct SupabaseService: Sendable {
         return try await sendAuth(endpoint: endpoint, body: AppleTokenRequest(idToken: idToken, nonce: nonce))
     }
 
+    /// Meldet die Nutzung der iOS-App über die RPC `touch_platform` (setzt `last_seen_ios_at`). Sendet nur das Kennzeichen.
+    func touchPlatform(accessToken: String) async throws {
+        struct Params: Encodable { let p: String }
+        let endpoint = try endpoint(path: "rest/v1/rpc/touch_platform")
+        var request = try restRequest(endpoint: endpoint, method: "POST", accessToken: accessToken)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = try JSONEncoder().encode(Params(p: "ios"))
+        let _: EmptySupabaseResponse = try await decode(request: request, logLevel: .warn)
+    }
+
+    /// Setzt `profiles.signup_source` auf „ios“, falls noch leer (Registrierung über „Mit Apple anmelden“).
+    /// Bestehende Werte bleiben unberührt (`signup_source=is.null`).
+    func setSignupSourceIfEmpty(userID: UUID, accessToken: String) async throws {
+        struct Patch: Encodable { let signupSource: String; enum CodingKeys: String, CodingKey { case signupSource = "signup_source" } }
+        let endpoint = try endpoint(path: "rest/v1/profiles", query: [
+            URLQueryItem(name: "id", value: "eq.\(userID.uuidString)"),
+            URLQueryItem(name: "signup_source", value: "is.null")
+        ])
+        let _: EmptySupabaseResponse = try await sendRest(endpoint: endpoint, method: "PATCH", accessToken: accessToken, body: Patch(signupSource: "ios"), prefer: "return=minimal")
+    }
+
     /// Liest den Plan aus `profiles.plan` und gibt ihn als String zurück ("free", "pro", "business").
     func fetchPlan(userID: UUID, accessToken: String) async throws -> String {
         let endpoint = try endpoint(path: "rest/v1/profiles", query: [

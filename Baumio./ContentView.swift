@@ -48,6 +48,8 @@ struct ContentView: View {
         .onChange(of: model.isAuthenticated) { _, isAuth in
             guard isAuth else { return }
             model.syncAIScanConsent()
+            model.touchPlatformIfNeeded()
+            Task { await model.syncEntitlementToServer() }
             if !hasSeenAppTour {
                 showingTour = true
             } else if model.projects.isEmpty && !projectWizardShown {
@@ -65,6 +67,7 @@ struct ContentView: View {
             }
             model.registerDeviceIfNeeded()
             model.syncAIScanConsent()
+            model.touchPlatformIfNeeded()
         }
     }
 
