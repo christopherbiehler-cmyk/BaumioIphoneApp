@@ -195,6 +195,7 @@ struct SupabaseProject: Codable, Identifiable, Sendable {
     let startDate: String?
     let endDate: String?
     let description: String?
+    let address: String?
     let progressByCosts: Int?
     let eigenkapital: Decimal?
     let kredit: Decimal?
@@ -212,6 +213,7 @@ struct SupabaseProject: Codable, Identifiable, Sendable {
         case startDate = "start_date"
         case endDate = "end_date"
         case description
+        case address
         case progressByCosts = "progress_by_costs"
         case eigenkapital
         case kredit
@@ -225,7 +227,7 @@ struct SupabaseProject: Codable, Identifiable, Sendable {
         Project(
             id: id,
             name: name,
-            address: "",
+            address: address ?? "",
             startDate: startDate.flatMap(Self.dateFormatter.date(from:)) ?? Date(),
             plannedEndDate: endDate.flatMap(Self.dateFormatter.date(from:)) ?? Date(),
             budget: budget ?? 0,
@@ -254,6 +256,8 @@ struct NewSupabaseProject: Encodable, Sendable {
     let startDate: String?
     let endDate: String?
     let description: String?
+    /// Nur gesetzt, wenn eine Adresse eingetragen ist (nil wird nicht gesendet).
+    var address: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case userID = "user_id"
@@ -263,6 +267,7 @@ struct NewSupabaseProject: Encodable, Sendable {
         case startDate = "start_date"
         case endDate = "end_date"
         case description
+        case address
     }
 }
 
@@ -275,12 +280,15 @@ struct UpdateSupabaseProject: Encodable, Sendable {
     let description: String?
     let eigenkapital: Decimal
     let kredit: Decimal
+    /// nil = Spalte nicht anfassen; "" = Adresse löschen.
+    var address: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case name, status, budget
         case startDate = "start_date"
         case endDate = "end_date"
         case description
+        case address
         case eigenkapital
         case kredit
     }

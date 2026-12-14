@@ -712,7 +712,7 @@ final class BaumioAppViewModel {
         handoverItems.removeAll { $0.id == item.id }
     }
 
-    func updateProject(_ project: Project, name: String, budget: Decimal, status: ProjectStatus, description: String, startDate: Date, endDate: Date, eigenkapital: Decimal = 0, kredit: Decimal = 0) async throws {
+    func updateProject(_ project: Project, name: String, budget: Decimal, status: ProjectStatus, description: String, startDate: Date, endDate: Date, eigenkapital: Decimal = 0, kredit: Decimal = 0, address: String = "") async throws {
         let accessToken = try await validAccessToken()
         try await supabase.update(
             UpdateSupabaseProject(name: name, status: status.supabaseValue, budget: budget,
@@ -720,7 +720,8 @@ final class BaumioAppViewModel {
                                   endDate: BaumioDateFormatter.string(from: endDate),
                                   description: description.nilIfEmpty,
                                   eigenkapital: eigenkapital,
-                                  kredit: kredit),
+                                  kredit: kredit,
+                                  address: address.nilIfEmpty ?? (project.address.isEmpty ? nil : "")),
             in: "projects", id: project.id, accessToken: accessToken
         )
         if let i = projects.firstIndex(where: { $0.id == project.id }) {
@@ -728,6 +729,7 @@ final class BaumioAppViewModel {
             projects[i].budget = budget
             projects[i].status = status
             projects[i].description = description
+            projects[i].address = address
             projects[i].startDate = startDate
             projects[i].plannedEndDate = endDate
             projects[i].eigenkapital = eigenkapital
@@ -738,6 +740,7 @@ final class BaumioAppViewModel {
             selectedProject?.budget = budget
             selectedProject?.status = status
             selectedProject?.description = description
+            selectedProject?.address = address
             selectedProject?.startDate = startDate
             selectedProject?.plannedEndDate = endDate
             selectedProject?.eigenkapital = eigenkapital
@@ -1245,7 +1248,7 @@ final class BaumioAppViewModel {
         return path
     }
 
-    func createProject(name: String, budget: Decimal, status: ProjectStatus, description: String?, startDate: Date? = nil, endDate: Date? = nil) async throws {
+    func createProject(name: String, budget: Decimal, status: ProjectStatus, description: String?, startDate: Date? = nil, endDate: Date? = nil, address: String = "") async throws {
         guard canCreateProject else {
             throw SupabaseError.requestFailed("Im kostenlosen Plan ist 1 Projekt möglich. Mit Baumio Pro legst du unbegrenzt viele Projekte an.")
         }
@@ -1261,7 +1264,8 @@ final class BaumioAppViewModel {
             budget: budget,
             startDate: startDate.map(BaumioDateFormatter.string(from:)),
             endDate: endDate.map(BaumioDateFormatter.string(from:)),
-            description: description?.isEmpty == true ? nil : description
+            description: description?.isEmpty == true ? nil : description,
+            address: address.nilIfEmpty
         )
 
         let createdProject = try await supabase.createProject(newProject, accessToken: accessToken)

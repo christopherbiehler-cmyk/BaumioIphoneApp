@@ -419,9 +419,10 @@ struct ProjectSetupWizardView: View {
                                     name: projectName.trimmingCharacters(in: .whitespacesAndNewlines),
                                     budget: budget,
                                     status: .active,
-                                    description: address.isEmpty ? nil : address,
+                                    description: nil,
                                     startDate: startDate,
-                                    endDate: endDate
+                                    endDate: endDate,
+                                    address: address
                                 )
                                 isPresented = false
                             } catch {
@@ -8028,6 +8029,7 @@ struct ProjectEditorView: View {
     @State private var name = ""
     @State private var budget = ""
     @State private var description = ""
+    @State private var address = ""
     @State private var status: ProjectStatus = .planned
     @State private var startDate = Date()
     @State private var endDate = Date().addingTimeInterval(60 * 60 * 24 * 180)
@@ -8086,6 +8088,7 @@ struct ProjectEditorView: View {
                     }
                     DatePicker("Startdatum", selection: $startDate, displayedComponents: .date)
                     DatePicker("Geplantes Ende", selection: $endDate, displayedComponents: .date)
+                    AddressAutofillField(placeholder: "Adresse (optional)", text: $address)
                     TextField("Beschreibung", text: $description, axis: .vertical)
                         .lineLimit(3...6)
                         .accessibilityLabel("Beschreibung")
@@ -8179,6 +8182,7 @@ struct ProjectEditorView: View {
         name = project.name
         budget = project.budget > 0 ? NSDecimalNumber(decimal: project.budget).stringValue : ""
         description = project.description
+        address = project.address
         status = project.status
         startDate = project.startDate
         endDate = project.plannedEndDate
@@ -8197,10 +8201,10 @@ struct ProjectEditorView: View {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             if let project = editing {
-                try await model.updateProject(project, name: trimmedName, budget: parsedBudget, status: status, description: description.trimmingCharacters(in: .whitespacesAndNewlines), startDate: startDate, endDate: endDate, eigenkapital: parsedEigenkapital, kredit: parsedKredit)
+                try await model.updateProject(project, name: trimmedName, budget: parsedBudget, status: status, description: description.trimmingCharacters(in: .whitespacesAndNewlines), startDate: startDate, endDate: endDate, eigenkapital: parsedEigenkapital, kredit: parsedKredit, address: address.trimmingCharacters(in: .whitespacesAndNewlines))
                 saveCoverImage(for: project.id)
             } else {
-                try await model.createProject(name: trimmedName, budget: parsedBudget, status: status, description: description.trimmingCharacters(in: .whitespacesAndNewlines), startDate: startDate, endDate: endDate)
+                try await model.createProject(name: trimmedName, budget: parsedBudget, status: status, description: description.trimmingCharacters(in: .whitespacesAndNewlines), startDate: startDate, endDate: endDate, address: address.trimmingCharacters(in: .whitespacesAndNewlines))
                 // `createProject` wählt das neue Projekt automatisch aus.
                 if let created = model.selectedProject {
                     saveCoverImage(for: created.id)
