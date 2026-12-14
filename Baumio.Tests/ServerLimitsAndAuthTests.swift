@@ -57,6 +57,19 @@ final class ServerLimitsAndAuthTests: XCTestCase {
         XCTAssertEqual(AddressAutofillField.streetQuery(from: "Musterweg 7, 12345 Stadt"), "Musterweg")
     }
 
+    func testAddressStem() {
+        XCTAssertEqual(AddressSearchService.stem(of: "Landauerstrasse"), "Landauer")
+        XCTAssertEqual(AddressSearchService.stem(of: "Landauer Straße"), "Landauer")
+        XCTAssertEqual(AddressSearchService.stem(of: "Landauer Str."), "Landauer")
+        XCTAssertNil(AddressSearchService.stem(of: "Str"))
+    }
+
+    func testAddressParseUsesLocality() {
+        let data = Data(#"[{"street":"Landauer Str.","postal_code":"76887","locality":"Bad Bergzabern"}]"#.utf8)
+        let parsed = AddressSearchService.parse(data)
+        XCTAssertEqual(parsed.first?.formatted(houseNumber: "10"), "Landauer Str. 10, 76887 Bad Bergzabern")
+    }
+
     func testTodayOverview() {
         let now = Date()
         let defect = DefectItem(title: "Riss", description: "", trade: "", responsible: "", deadline: now, status: "offen", priority: .high, severity: "deutlich")

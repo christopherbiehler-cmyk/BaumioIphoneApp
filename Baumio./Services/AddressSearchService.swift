@@ -26,6 +26,22 @@ nonisolated enum AddressSearchService {
 
     static func search(_ query: String) async -> [AddressSuggestion] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let results = await request(trimmed)
+        // Die Datenbank kennt „Landauer Str.“: „Landauerstrasse“ / „Landauer Straße“ findet nichts → ohne Endung erneut suchen.
+        if results.isEmpty, let stem = stem(of: trimmed), stem != trimmed {
+            return await request(stem)
+        }
+        return results
+    }
+
+    /// Straßenname ohne „straße“, „strasse“ oder „str.“ am Ende (nil, wenn nichts übrig bleibt).
+    static func stem(of query: String) -> String? {
+        let stripped = query.replacingOccurrences(of: #"(?i)\s*(stra(ß|ss)e|str\.?)$"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        return stripped.count >= minimumQueryLength ? stripped : nil
+    }
+
+    private static func request(_ trimmed: String) async -> [AddressSuggestion] {
         guard trimmed.count >= minimumQueryLength,
               let config = SupabaseConfig.load(), config.isConfigured else { return [] }
 
@@ -63,7 +79,7 @@ nonisolated enum AddressSearchService {
             let suggestion = AddressSuggestion(
                 street: string(row, ["strasse", "street", "name", "stra\u{00DF}e"]),
                 postalCode: string(row, ["plz", "postcode", "postal_code", "zip"]),
-                city: string(row, ["ort", "city", "stadt", "place"])
+                city: string(row, ["locality", "ort", "city", "stadt", "place"])
             )
             guard !suggestion.street.isEmpty, seen.insert(suggestion.id).inserted else { return nil }
             return suggestion
