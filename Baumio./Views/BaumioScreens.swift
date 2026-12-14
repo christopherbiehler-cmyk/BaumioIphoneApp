@@ -292,7 +292,7 @@ struct ProjectSetupWizardView: View {
                             Label("Adresse (optional)", systemImage: "mappin")
                                 .font(.caption.bold())
                                 .foregroundStyle(BaumioTheme.secondaryText)
-                            TextField("Musterstraße 1, 12345 Stadt", text: $address)
+                            AddressAutofillField(placeholder: "Musterstraße 1, 12345 Stadt", text: $address)
                                 .foregroundStyle(BaumioTheme.primaryText)
                         }
                     }
@@ -701,6 +701,7 @@ struct AuthView: View {
                     .onChange(of: mode) { _, _ in
                         model.authError = nil
                         model.authInfo = nil
+                        model.showResendConfirmation = false
                     }
 
                     BaumioCard {
@@ -739,6 +740,15 @@ struct AuthView: View {
                                 Text(authError)
                                     .font(.footnote)
                                     .foregroundStyle(BaumioTheme.warning)
+                                if model.showResendConfirmation {
+                                    Button("Mail erneut senden") {
+                                        Task { await model.resendConfirmationEmail() }
+                                    }
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(BaumioTheme.accent)
+                                    .frame(minHeight: 44, alignment: .leading)
+                                    .accessibilityLabel("Bestätigungs-Mail erneut senden")
+                                }
                             }
 
                             if let authInfo = model.authInfo {
@@ -842,6 +852,10 @@ struct DashboardView: View {
                     }
                 }
                 .buttonStyle(.plain)
+            }
+
+            if model.selectedProject != nil {
+                TodayCard(model: model)
             }
 
             if let project = model.selectedProject {
@@ -2967,7 +2981,7 @@ struct DocumentsView: View {
         }
         .sheet(isPresented: $showingCamera) {
             CameraCapturePicker { data in
-                let compressed = ImageCompression.compressedJPEG(from: data) ?? data
+                let compressed = ImageCompression.compressedJPEG(from: data, maxDimension: 2000) ?? data
                 Task {
                     isBusy = true
                     defer { isBusy = false }
@@ -3135,6 +3149,23 @@ struct DocumentsView: View {
     private func show(_ text: String, isError: Bool) {
         message = text
         self.isError = isError
+    }
+}
+
+/// „Noch X Testscans“ für Nutzer ohne Pro; lädt den Stand beim Erscheinen.
+struct TestScanBadge: View {
+    let model: BaumioAppViewModel
+
+    var body: some View {
+        Group {
+            if !model.isPro, let remaining = model.testScansRemaining {
+                Text(remaining == 1 ? "Noch 1 Testscan" : "Noch \(remaining) Testscans")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(BaumioTheme.secondaryText)
+                    .accessibilityLabel(remaining == 1 ? "Noch 1 Testscan übrig" : "Noch \(remaining) Testscans übrig")
+            }
+        }
+        .task { await model.refreshTestScanStatus() }
     }
 }
 
@@ -3657,6 +3688,7 @@ struct VisitenkarteScannerSheet: View {
             Image(systemName: "person.text.rectangle").font(.system(size: 72)).foregroundStyle(BaumioTheme.accent)
             Text("Visitenkarte fotografieren oder aus der Mediathek wählen")
                 .font(.headline).multilineTextAlignment(.center).padding(.horizontal)
+            TestScanBadge(model: model)
             VStack(spacing: 12) {
                 if CameraCapturePicker.isAvailable {
                     Button { showingCamera = true } label: {
@@ -3905,6 +3937,7 @@ struct DocumentScannerSheet: View {
                 .font(.headline)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal)
+            TestScanBadge(model: model)
             VStack(spacing: 12) {
                 if CameraCapturePicker.isAvailable {
                     Button { showingCamera = true } label: {
@@ -4056,7 +4089,7 @@ struct DocumentScannerSheet: View {
         step = .scanning
         errorMessage = nil
         let isImage = mimeType.hasPrefix("image/")
-        let finalData = isImage ? (ImageCompression.compressedJPEG(from: data) ?? data) : data
+        let finalData = isImage ? (ImageCompression.compressedJPEG(from: data, maxDimension: 2000) ?? data) : data
         let finalMime = isImage ? "image/jpeg" : mimeType
         // Der Server akzeptiert maximal 4 MB (Base64 vergrößert um ca. ein Drittel) – früh und verständlich abbrechen.
         if finalData.count > 3_000_000 {
@@ -7444,7 +7477,7 @@ struct QuickAddView: View {
                             ForEach(tradeTypeOptions, id: \.self) { Text($0).tag($0) }
                         }
                         TextField("Firmenname", text: $secondary)
-                        TextField("Adresse", text: $unit)
+                        AddressAutofillField(placeholder: "Adresse", text: $unit)
                         TextField("Telefon", text: $supplier)
                             .keyboardType(.phonePad)
                         TextField("E-Mail", text: $articleNumber)
