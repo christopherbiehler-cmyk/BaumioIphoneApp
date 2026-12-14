@@ -72,9 +72,15 @@ enum SupabaseError: LocalizedError {
     case missingProject
     case requestFailed(String)
     case unauthorized
+    /// Gratis-Grenze des Servers (`plan_limit:<tabelle>`), `text` ist der deutsche Hinweis.
+    case planLimit(table: String, text: String)
+    /// Login mit unbestätigter E-Mail-Adresse (die App bietet dann „Mail erneut senden“ an).
+    case emailNotConfirmed
 
     var errorDescription: String? {
         switch self {
+        case .planLimit(_, let text): text
+        case .emailNotConfirmed: AuthErrorTranslator.emailNotConfirmedText
         case .notConfigured: "Supabase ist noch nicht konfiguriert."
         case .invalidResponse: "Die Antwort von Supabase konnte nicht verarbeitet werden."
         case .emailConfirmationRequired: "Bitte bestätige deine E-Mail-Adresse und melde dich dann an."
@@ -89,6 +95,8 @@ enum SupabaseError: LocalizedError {
 enum DocumentScanError: LocalizedError {
     case proRequired
     case trialLimitReached
+    case dailyLimitReached
+    case noTestScansLeft
     case wrongDocumentType
     case fileTooLarge
     case networkError(Int)
@@ -97,6 +105,8 @@ enum DocumentScanError: LocalizedError {
         switch self {
         case .proRequired: "Rechnungsscan ist eine Pro-Funktion. Starte deinen kostenlosen Testzeitraum."
         case .trialLimitReached: "Du hast deinen Gratis-Scan im Testzeitraum verwendet. Upgrade auf Baumio Pro für unbegrenzte Scans."
+        case .dailyLimitReached: "Tageslimit erreicht, morgen geht es weiter."
+        case .noTestScansLeft: "Deine Testscans sind aufgebraucht. Mit Baumio Pro scannst du unbegrenzt."
         case .wrongDocumentType: "Das Bild konnte nicht als Rechnung oder Angebot erkannt werden. Bitte ein klares Foto verwenden."
         case .fileTooLarge: "Das Bild ist zu groß. Bitte ein kleineres Foto verwenden (max. 4 MB)."
         case .networkError(let code): "Verbindungsfehler (HTTP \(code)). Bitte erneut versuchen."
@@ -1624,12 +1634,22 @@ struct SupabaseService: Sendable {
     }
 
     func signUp(email: String, password: String) async throws -> SupabaseSession? {
-        let endpoint = try endpoint(path: "auth/v1/signup")
+        let endpoint = try endpoint(path: "auth/v1/signup", query: [URLQueryItem(name: "redirect_to", value: Self.emailRedirectURL)])
         do {
             return try await sendAuth(endpoint: endpoint, body: SignUpRequest(email: email, password: password, data: ["signup_source": "ios"]))
         } catch SupabaseError.emailConfirmationRequired {
             return nil
         }
+    }
+
+    /// Ziel des Bestätigungslinks in der Registrierungs-Mail (`emailRedirectTo`).
+    static let emailRedirectURL = "https://www.baumio.eu/bestaetigt"
+
+    /// Sendet die Bestätigungs-Mail erneut.
+    func resendConfirmation(email: String) async throws {
+        struct Body: Encodable { let type: String; let email: String }
+        let endpoint = try endpoint(path: "auth/v1/resend", query: [URLQueryItem(name: "redirect_to", value: Self.emailRedirectURL)])
+        let _: EmptySupabaseResponse = try await sendAuth(endpoint: endpoint, body: Body(type: "signup", email: email))
     }
 
     func resetPassword(email: String) async throws {
@@ -1713,7 +1733,7 @@ struct SupabaseService: Sendable {
         case 403: throw DocumentScanError.proRequired
         case 413: throw DocumentScanError.fileTooLarge
         case 422: throw DocumentScanError.wrongDocumentType
-        case 429: throw DocumentScanError.trialLimitReached
+        case 429: throw DocumentScanError.dailyLimitReached
         default:  throw DocumentScanError.networkError(status)
         }
     }
@@ -1747,6 +1767,35 @@ struct SupabaseService: Sendable {
             URLQueryItem(name: "id", value: "eq.\(id.uuidString)")
         ])
         let _: EmptySupabaseResponse = try await sendRest(endpoint: endpoint, method: "PATCH", accessToken: accessToken, body: Patch(status: "accepted"), prefer: "return=minimal")
+    }
+
+    /// Ruft die RPC `mein_testscan_status` auf und liefert die Zahl der verbleibenden Testscans (nil = unbekanntes Format).
+    func fetchTestScansRemaining(accessToken: String) async throws -> Int? {
+        let endpoint = try endpoint(path: "rest/v1/rpc/mein_testscan_status")
+        var request = try restRequest(endpoint: endpoint, method: "POST", accessToken: accessToken)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = Data("{}".utf8)
+        let (data, response) = try await session.data(for: request)
+        guard let status = (response as? HTTPURLResponse)?.statusCode, 200..<300 ~= status else { throw SupabaseError.invalidResponse }
+        return Self.remainingScans(in: try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]))
+    }
+
+    /// Die RPC kann eine Zahl, ein Objekt oder eine Zeile liefern; gesucht wird die Restanzahl.
+    nonisolated static func remainingScans(in json: Any?) -> Int? {
+        switch json {
+        case let number as Int: return number
+        case let array as [Any]: return array.first.flatMap { remainingScans(in: $0) }
+        case let object as [String: Any]:
+            for key in ["verbleibend", "verbleibende", "remaining", "uebrig", "uebrige", "left", "scans_left", "testscans_remaining", "remaining_scans"] {
+                if let value = object[key] as? Int { return value }
+            }
+            if let limit = object["limit"] as? Int, let used = (object["used"] ?? object["genutzt"] ?? object["verwendet"]) as? Int {
+                return max(0, limit - used)
+            }
+            return nil
+        default: return nil
+        }
     }
 
     /// Meldet die Installation über die RPC `register_device` an.
@@ -2109,30 +2158,22 @@ struct SupabaseService: Sendable {
         guard 200..<300 ~= httpResponse.statusCode else {
             if httpResponse.statusCode == 401 && !isAuthEndpoint { throw SupabaseError.unauthorized }
             let errResponse = try? JSONDecoder().decode(SupabaseErrorResponse.self, from: data)
+            // Gratis-Grenze des Servers: kein App-Fehler, sondern ein Premium-Hinweis.
+            if let limit = PlanLimit.parse(message: errResponse?.message, hint: errResponse?.hint) {
+                Task { @MainActor in PlanLimitPresenter.present(text: limit.text) }
+                throw SupabaseError.planLimit(table: limit.table, text: limit.text)
+            }
             let message = errResponse?.bestMessage ?? "Supabase-Fehler: HTTP \(httpResponse.statusCode)"
             // Falsche Eingaben bei Login/Registrierung sind keine App-Fehler.
             if !(isAuthEndpoint && [400, 422, 429].contains(httpResponse.statusCode)) {
                 ErrorLogger.report(logLevel, context: context, message: "HTTP \(httpResponse.statusCode): \(message)", url: logURL)
             }
-            // Klare deutsche Fehlermeldung für häufige Auth-Fehler
-            let friendlyMessage: String
-            switch message.lowercased() {
-            case let m where m.contains("invalid login credentials") || m.contains("invalid_credentials"):
-                friendlyMessage = "E-Mail oder Passwort ist falsch."
-            case let m where m.contains("email not confirmed") || m.contains("email_not_confirmed"):
-                friendlyMessage = "Bitte bestätige zuerst deine E-Mail-Adresse."
-            case let m where m.contains("weak_password") || m.contains("password should") || m.contains("password is too"):
-                friendlyMessage = "Das Passwort ist zu schwach. Bitte wähle mindestens 6 Zeichen, am besten mit Groß-/Kleinbuchstaben, Zahlen und Sonderzeichen."
-            case let m where m.contains("user_already_exists") || m.contains("already registered") || m.contains("already been registered"):
-                friendlyMessage = "Diese E-Mail-Adresse ist bereits registriert. Bitte melde dich an."
-            case let m where m.contains("user not found"):
-                friendlyMessage = "Kein Konto mit dieser E-Mail gefunden."
-            case let m where m.contains("too many requests") || m.contains("rate limit"):
-                friendlyMessage = "Zu viele Versuche. Bitte warte kurz und versuche es erneut."
-            default:
-                friendlyMessage = message
+            if isAuthEndpoint {
+                let friendly = AuthErrorTranslator.message(errorCode: errResponse?.errorCode, message: errResponse?.bestMessage, status: httpResponse.statusCode)
+                if friendly == AuthErrorTranslator.emailNotConfirmedText { throw SupabaseError.emailNotConfirmed }
+                throw SupabaseError.requestFailed(friendly)
             }
-            throw SupabaseError.requestFailed(friendlyMessage)
+            throw SupabaseError.requestFailed(message)
         }
         // Safe: type equality verified before cast — EmptySupabaseResponse matches caller's ResponseBody
         if ResponseBody.self == EmptySupabaseResponse.self, data.isEmpty {
@@ -2262,12 +2303,14 @@ private struct SupabaseErrorResponse: Decodable {
     let error: String?              // Fallback: "error"-Feld
     let msg: String?                // GoTrue (Supabase Auth) liefert Fehler als "msg"
     let errorCode: String?          // z. B. "weak_password", "user_already_exists"
+    let hint: String?               // PostgREST: deutscher Text bei `plan_limit:<tabelle>`
     enum CodingKeys: String, CodingKey {
         case message
         case errorDescription = "error_description"
         case error
         case msg
         case errorCode = "error_code"
+        case hint
     }
     var bestMessage: String? {
         let text = [errorCode, message, msg, errorDescription, error].compactMap { $0 }.joined(separator: " ")

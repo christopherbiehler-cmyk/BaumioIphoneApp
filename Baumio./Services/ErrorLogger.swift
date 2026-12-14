@@ -124,7 +124,7 @@ actor ErrorLogger {
         }
         if let supabaseError = error as? SupabaseError {
             switch supabaseError {
-            case .unauthorized, .missingSession, .missingProject, .emailConfirmationRequired, .notConfigured:
+            case .unauthorized, .missingSession, .missingProject, .emailConfirmationRequired, .notConfigured, .planLimit, .emailNotConfirmed:
                 return false
             default:
                 return true

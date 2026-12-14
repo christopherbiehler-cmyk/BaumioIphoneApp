@@ -43,6 +43,7 @@ struct ContentView: View {
         .appAppearance()
         .errorToast($model.actionError)
         .task {
+            PlanLimitPresenter.onShowPro = { model.selectedSection = .pricing }
             await model.restoreSession()
         }
         .onChange(of: model.isAuthenticated) { _, isAuth in

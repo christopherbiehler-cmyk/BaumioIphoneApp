@@ -15,9 +15,16 @@ final class BaumioAppViewModel {
     var password = ""
     var authError: String?
     var authInfo: String?
+    /// true, wenn der Login an einer unbestätigten E-Mail scheiterte → Button „Mail erneut senden“.
+    var showResendConfirmation = false
     var isLoading = false
     /// Fehler einer Aktion (Status ändern, Löschen …) – wird als Alert angezeigt.
-    var actionError: String?
+    var actionError: String? {
+        didSet {
+            // Gratis-Grenzen zeigen den Premium-Hinweis statt eines Fehler-Toasts.
+            if let actionError, actionError == PlanLimitPresenter.lastText { self.actionError = nil }
+        }
+    }
     /// Wird auf true gesetzt wenn der Nutzer Benachrichtigungen in den Systemeinstellungen blockiert hat.
     var notificationPermissionDenied = false
 
@@ -241,6 +248,7 @@ final class BaumioAppViewModel {
     }
 
     func login() async {
+        showResendConfirmation = false
         authError = nil
         authInfo = nil
         email = email.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -268,6 +276,21 @@ final class BaumioAppViewModel {
             registerDeviceIfNeeded(force: true)
             password = ""
             isAuthenticated = true
+        } catch {
+            showResendConfirmation = (error as? SupabaseError).map { if case .emailNotConfirmed = $0 { true } else { false } } ?? false
+            authError = error.localizedDescription
+        }
+    }
+
+    /// Sendet die Bestätigungs-Mail erneut (Button nach „E-Mail noch nicht bestätigt“).
+    func resendConfirmationEmail() async {
+        let address = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard address.contains("@") else { return }
+        do {
+            try await supabase.resendConfirmation(email: address)
+            showResendConfirmation = false
+            authError = nil
+            authInfo = "Wir haben dir die Bestätigungs-Mail erneut geschickt."
         } catch {
             authError = error.localizedDescription
         }
@@ -485,7 +508,7 @@ final class BaumioAppViewModel {
                 persistSession()
             } else {
                 password = ""
-                authInfo = "Bitte bestätige deine E-Mail-Adresse und melde dich danach an."
+                authInfo = "Fast geschafft. Bitte bestätige deine E-Mail, dann kannst du dich anmelden."
                 return
             }
             clearLocalData()
@@ -1696,7 +1719,33 @@ final class BaumioAppViewModel {
     func scanVisitenkarte(imageData: Data, mimeType: String) async throws -> VisitenkarteScanResult {
         guard AIScanConsentService.shared.isGranted else { throw AIScanConsentError.missing }
         let context = try await supabaseContext()
+        try await ensureTestScansLeft(accessToken: context.accessToken)
+        defer { Task { await refreshTestScanStatus() } }
         return try await supabase.scanVisitenkarte(imageData: imageData, mimeType: mimeType, accessToken: context.accessToken)
+    }
+
+    /// Verbleibende Testscans für Nutzer ohne Pro (nil = Pro oder unbekannt).
+    var testScansRemaining: Int?
+
+    /// Fragt `mein_testscan_status()` ab. Für Pro-Nutzer ohne Wirkung.
+    func refreshTestScanStatus() async {
+        guard !isPro, supabase.isConfigured, supabaseSession != nil else { testScansRemaining = nil; return }
+        do {
+            let token = try await validAccessToken()
+            testScansRemaining = try await supabase.fetchTestScansRemaining(accessToken: token)
+        } catch {
+            ErrorLogger.report(error, context: "scan.testscan_status", level: .warn)
+        }
+    }
+
+    /// Ohne Pro und ohne Testscans: Premium-Hinweis statt Scan.
+    private func ensureTestScansLeft(accessToken: String) async throws {
+        guard !isPro else { return }
+        if testScansRemaining == nil { await refreshTestScanStatus() }
+        if let remaining = testScansRemaining, remaining <= 0 {
+            PlanLimitPresenter.present(text: DocumentScanError.noTestScansLeft.localizedDescription)
+            throw DocumentScanError.noTestScansLeft
+        }
     }
 
     func updateAppointment(_ item: ScheduleItem, title: String, date: Date, notes: String, startTime: Date? = nil, endTime: Date? = nil, status: String, dependsOn: UUID? = nil, durationDays: Int = 1) async throws {
@@ -1945,6 +1994,8 @@ final class BaumioAppViewModel {
     func scanRechnung(imageData: Data, mimeType: String) async throws -> RechnungScanResult {
         guard AIScanConsentService.shared.isGranted else { throw AIScanConsentError.missing }
         let context = try await supabaseContext()
+        try await ensureTestScansLeft(accessToken: context.accessToken)
+        defer { Task { await refreshTestScanStatus() } }
         let jws = await store.currentTransactionJWS()
         return try await supabase.scanRechnung(imageData: imageData, mimeType: mimeType, accessToken: context.accessToken, transactionJWS: jws)
     }
@@ -1952,6 +2003,8 @@ final class BaumioAppViewModel {
     func scanAngebot(imageData: Data, mimeType: String) async throws -> AngebotScanResult {
         guard AIScanConsentService.shared.isGranted else { throw AIScanConsentError.missing }
         let context = try await supabaseContext()
+        try await ensureTestScansLeft(accessToken: context.accessToken)
+        defer { Task { await refreshTestScanStatus() } }
         let jws = await store.currentTransactionJWS()
         return try await supabase.scanAngebot(imageData: imageData, mimeType: mimeType, accessToken: context.accessToken, transactionJWS: jws)
     }
