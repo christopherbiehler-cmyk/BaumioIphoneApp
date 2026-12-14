@@ -54,7 +54,8 @@ final class ServerLimitsAndAuthTests: XCTestCase {
     }
 
     func testStreetQueryStripsNumber() {
-        XCTAssertEqual(AddressAutofillField.streetQuery(from: "Musterweg 7, 12345 Stadt"), "Musterweg")
+        XCTAssertEqual(AddressAutofillField.streetQuery(from: "Musterweg 7, 12345 Stadt"), "Musterweg 12345 Stadt")
+        XCTAssertEqual(AddressAutofillField.streetQuery(from: "76877 Offenbach, landauer strasse"), "76877 Offenbach landauer strasse")
     }
 
     func testAddressStem() {

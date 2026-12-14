@@ -174,11 +174,13 @@ struct AddressAutofillField: View {
         text = suggestion.formatted(houseNumber: "")
     }
 
-    /// Straßenteil der Eingabe: alles vor dem Komma, ohne Hausnummer am Ende.
+    /// Suchtext aus der Eingabe: Die Suche versteht Straße, PLZ und Ort in beliebiger Reihenfolge,
+    /// deshalb bleibt alles drin – nur Kommas und Hausnummern (z. B. „10“, „7a“) fallen weg.
     static func streetQuery(from text: String) -> String {
-        let beforeComma = text.split(separator: ",", maxSplits: 1).first.map(String.init) ?? text
-        var words = beforeComma.split(separator: " ").map(String.init)
-        if let last = words.last, last.first?.isNumber == true, words.count > 1 { words.removeLast() }
-        return words.joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        text.replacingOccurrences(of: ",", with: " ")
+            .split(separator: " ")
+            .map(String.init)
+            .filter { token in token.range(of: #"^\d{1,3}[A-Za-z]?$"#, options: .regularExpression) == nil }
+            .joined(separator: " ")
     }
 }
