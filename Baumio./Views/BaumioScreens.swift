@@ -7312,6 +7312,7 @@ struct QuickAddView: View {
             isAllDay = item.startTime == nil
             if let st = item.startTime { appointmentStartTime = st }
             if let et = item.endTime { appointmentEndTime = et }
+            unit = item.location
         case .diary(let item):
             title = item.notes
             date = item.date
@@ -7492,6 +7493,7 @@ struct QuickAddView: View {
                         DatePicker("Datum", selection: $date, displayedComponents: .date)
                         Stepper("Dauer: \(appointmentDays) Tag\(appointmentDays == 1 ? "" : "e")", value: $appointmentDays, in: 1...365)
                         Toggle("Ganztägig", isOn: $isAllDay)
+                        AddressAutofillField(placeholder: "Ort (optional)", text: $unit)
                         if !isAllDay {
                             DatePicker("Startzeit", selection: $appointmentStartTime, displayedComponents: .hourAndMinute)
                             DatePicker("Endzeit", selection: $appointmentEndTime, displayedComponents: .hourAndMinute)
@@ -7919,7 +7921,7 @@ struct QuickAddView: View {
             let parsedBudget = Decimal(string: budget.replacingOccurrences(of: ",", with: ".")) ?? 0
             try await model.createTrade(name: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? secondary : title, company: secondary, tradeType: category, address: unit, phone: supplier, email: articleNumber, budget: parsedBudget, notes: notes)
         case .appointment:
-            try await model.createAppointment(title: title, date: date, notes: notes, startTime: isAllDay ? nil : appointmentStartTime, endTime: isAllDay ? nil : appointmentEndTime, status: status, dependsOn: dependsOnID, durationDays: appointmentDays)
+            try await model.createAppointment(title: title, date: date, notes: notes, startTime: isAllDay ? nil : appointmentStartTime, endTime: isAllDay ? nil : appointmentEndTime, status: status, dependsOn: dependsOnID, durationDays: appointmentDays, location: unit)
         case .diary:
             let createdDiary = try await model.createDiaryEntry(date: date, notes: title, weather: secondary.isEmpty ? "bewölkt" : secondary, temperature: Int(temperature), presentTrades: supplier)
             if let data = quickAddPhotoData { await attachPhoto { try await model.addDiaryPhoto(createdDiary, imageData: data) } }
@@ -7973,7 +7975,7 @@ struct QuickAddView: View {
             let parsedBudget = Decimal(string: budget.replacingOccurrences(of: ",", with: ".")) ?? 0
             try await model.updateTrade(item, name: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? secondary : title, company: secondary, tradeType: category, address: unit, phone: supplier, email: articleNumber, budget: parsedBudget, notes: notes)
         case .appointment(let item):
-            try await model.updateAppointment(item, title: title, date: date, notes: notes, startTime: isAllDay ? nil : appointmentStartTime, endTime: isAllDay ? nil : appointmentEndTime, status: status, dependsOn: dependsOnID, durationDays: appointmentDays)
+            try await model.updateAppointment(item, title: title, date: date, notes: notes, startTime: isAllDay ? nil : appointmentStartTime, endTime: isAllDay ? nil : appointmentEndTime, status: status, dependsOn: dependsOnID, durationDays: appointmentDays, location: unit)
         case .diary(let item):
             try await model.updateDiaryEntry(item, date: date, notes: title, weather: secondary.isEmpty ? "bewölkt" : secondary, temperature: Int(temperature), presentTrades: supplier)
         case .task(let item):

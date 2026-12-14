@@ -312,6 +312,8 @@ struct NewSupabaseAppointment: Encodable, Sendable {
     let date: String
     let notes: String?
     let status: String
+    /// Nur gesetzt, wenn der Nutzer einen Ort einträgt (nil wird nicht gesendet).
+    var location: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case projectID = "project_id"
@@ -319,6 +321,7 @@ struct NewSupabaseAppointment: Encodable, Sendable {
         case date
         case notes
         case status
+        case location
     }
 }
 
@@ -501,6 +504,8 @@ struct UpdateSupabaseAppointment: Encodable, Sendable {
     let date: String
     let notes: String?
     let status: String
+    /// nil = Spalte nicht anfassen; "" = Ort löschen.
+    var location: String? = nil
 }
 
 struct UpdateSupabaseTodo: Encodable, Sendable {
@@ -677,10 +682,11 @@ struct SupabaseAppointmentRow: Decodable, Sendable {
     let date: String
     let status: String?
     let notes: String?
+    let location: String?
 
     var appScheduleItem: ScheduleItem {
         let (startTime, endTime, dependsOn, durationDays, cleanNotes) = AppointmentTimeCoder.decode(notes)
-        return ScheduleItem(id: id, title: title, date: BaumioDateFormatter.shared.date(from: date) ?? Date(), durationDays: durationDays, status: WorkStatus(appointmentValue: status), trade: "", notes: cleanNotes, dependsOn: dependsOn, startTime: startTime, endTime: endTime)
+        return ScheduleItem(id: id, title: title, date: BaumioDateFormatter.shared.date(from: date) ?? Date(), durationDays: durationDays, status: WorkStatus(appointmentValue: status), trade: "", notes: cleanNotes, dependsOn: dependsOn, startTime: startTime, endTime: endTime, location: location ?? "")
     }
 }
 

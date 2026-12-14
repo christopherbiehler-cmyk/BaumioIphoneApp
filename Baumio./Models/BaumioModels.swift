@@ -162,6 +162,8 @@ struct ScheduleItem: Identifiable, Hashable {
     var dependsOn: UUID? = nil
     var startTime: Date? = nil
     var endTime: Date? = nil
+    /// Ort des Termins (`appointments.location`), Format „Straße Nr, PLZ Ort“.
+    var location: String = ""
 }
 
 struct DiaryEntry: Identifiable, Hashable {

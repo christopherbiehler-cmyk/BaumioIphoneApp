@@ -1281,10 +1281,10 @@ final class BaumioAppViewModel {
         recalcTradeDerived()
     }
 
-    func createAppointment(title: String, date: Date, notes: String, startTime: Date? = nil, endTime: Date? = nil, status: String = "geplant", dependsOn: UUID? = nil, durationDays: Int = 1) async throws {
+    func createAppointment(title: String, date: Date, notes: String, startTime: Date? = nil, endTime: Date? = nil, status: String = "geplant", dependsOn: UUID? = nil, durationDays: Int = 1, location: String = "") async throws {
         let context = try await supabaseContext()
         let encodedNotes = AppointmentTimeCoder.encode(startTime: startTime, endTime: endTime, dependsOn: dependsOn, durationDays: durationDays, userNotes: notes)
-        let rows: [SupabaseAppointmentRow] = try await supabase.insertReturning(NewSupabaseAppointment(projectID: context.projectID, title: title, date: BaumioDateFormatter.string(from: date), notes: encodedNotes, status: status), into: "appointments", accessToken: context.accessToken)
+        let rows: [SupabaseAppointmentRow] = try await supabase.insertReturning(NewSupabaseAppointment(projectID: context.projectID, title: title, date: BaumioDateFormatter.string(from: date), notes: encodedNotes, status: status, location: location.nilIfEmpty), into: "appointments", accessToken: context.accessToken)
         if let created = rows.first?.appScheduleItem {
             schedule.append(created)
             schedule.sort { $0.date < $1.date }
@@ -1748,11 +1748,11 @@ final class BaumioAppViewModel {
         }
     }
 
-    func updateAppointment(_ item: ScheduleItem, title: String, date: Date, notes: String, startTime: Date? = nil, endTime: Date? = nil, status: String, dependsOn: UUID? = nil, durationDays: Int = 1) async throws {
+    func updateAppointment(_ item: ScheduleItem, title: String, date: Date, notes: String, startTime: Date? = nil, endTime: Date? = nil, status: String, dependsOn: UUID? = nil, durationDays: Int = 1, location: String = "") async throws {
         let context = try await supabaseContext()
         let oldDate = item.date
         let encodedNotes = AppointmentTimeCoder.encode(startTime: startTime, endTime: endTime, dependsOn: dependsOn, durationDays: durationDays, userNotes: notes)
-        try await supabase.update(UpdateSupabaseAppointment(title: title, date: BaumioDateFormatter.string(from: date), notes: encodedNotes, status: status), in: "appointments", id: item.id, accessToken: context.accessToken)
+        try await supabase.update(UpdateSupabaseAppointment(title: title, date: BaumioDateFormatter.string(from: date), notes: encodedNotes, status: status, location: location.nilIfEmpty ?? (item.location.isEmpty ? nil : "")), in: "appointments", id: item.id, accessToken: context.accessToken)
         if let i = schedule.firstIndex(where: { $0.id == item.id }) {
             schedule[i].title = title
             schedule[i].date = date
@@ -1762,6 +1762,7 @@ final class BaumioAppViewModel {
             schedule[i].status = WorkStatus(appointmentValue: status)
             schedule[i].dependsOn = dependsOn
             schedule[i].durationDays = durationDays
+            schedule[i].location = location
         }
         schedule.sort { $0.date < $1.date }
         let dayDelta = Calendar.current.dateComponents([.day], from: oldDate, to: date).day ?? 0
