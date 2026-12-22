@@ -1630,7 +1630,102 @@ struct ScheduleView: View {
     @State private var searchText = ""
     @State private var calendarMessage: String?
     @State private var showingCalendarAlert = false
+    @State private var bauplanOffen = true
     private let modes = ["Liste", "Zeitstrahl"]
+
+    private var bauplanSichtbar: Bool {
+        model.isPro && !model.bauplanRegeln.isEmpty && !model.schedule.isEmpty
+    }
+
+    private var bauplanBefunde: [Befund] {
+        guard bauplanSichtbar else { return [] }
+        let tradesByID = Dictionary(uniqueKeysWithValues: model.trades.map { ($0.id, $0) })
+        let termine: [CheckTermin] = model.schedule
+            .filter { $0.status != .blocked }
+            .map { a in
+                let d = max(1, a.durationDays)
+                let g = a.tradeID.flatMap { tradesByID[$0] }
+                let start = BauplanCheck.isoDatum(a.date)
+                let gewerk = g.map { $0.tradeType.isEmpty ? $0.name : $0.tradeType }
+                return CheckTermin(
+                    ref: a.id.uuidString,
+                    titel: a.title,
+                    gewerk: gewerk,
+                    start: start,
+                    ende: BauplanCheck.plusWerktage(start, d - 1),
+                    dauerTage: d,
+                    eigenleistung: g.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "eigenleistung" } ?? false
+                )
+            }
+        let material = model.materials.map {
+            CheckMaterial(name: $0.name, menge: NSDecimalNumber(decimal: $0.quantity).doubleValue, einheit: $0.unit)
+        }
+        let kosten = model.costs.map { k -> CheckKosten in
+            let g = k.tradeID.flatMap { tradesByID[$0] }
+            let gewerk = g.map { $0.tradeType.isEmpty ? $0.name : $0.tradeType }
+            return CheckKosten(
+                id: k.id.uuidString,
+                beschreibung: k.title,
+                betrag: NSDecimalNumber(decimal: k.planned).doubleValue,
+                kategorie: k.category,
+                gewerk: gewerk
+            )
+        }
+        return BauplanCheck.pruefeBauplan(regeln: model.bauplanRegeln, termine: termine, material: material, kosten: kosten, pro: model.isPro)
+    }
+
+    private func bauplanZusammenfassung(warnungen: Int, hinweise: Int) -> String {
+        var teile: [String] = []
+        if warnungen > 0 { teile.append("\(warnungen) Warnung\(warnungen == 1 ? "" : "en")") }
+        if hinweise > 0 { teile.append("\(hinweise) Hinweis\(hinweise == 1 ? "" : "e")") }
+        return teile.joined(separator: ", ")
+    }
+
+    @ViewBuilder
+    private var bauplanCheckCard: some View {
+        let befunde = bauplanBefunde
+        let warnungen = befunde.filter { $0.schwere == "warnung" }.count
+        let hinweise = befunde.count - warnungen
+        BaumioCard {
+            VStack(alignment: .leading, spacing: 8) {
+                Button { bauplanOffen.toggle() } label: {
+                    HStack(alignment: .center, spacing: 6) {
+                        Text("🔎 Bauplan-Check").font(.headline).foregroundStyle(BaumioTheme.primaryText)
+                        if befunde.isEmpty {
+                            Text("· keine Auffälligkeiten").font(.subheadline.weight(.semibold)).foregroundStyle(BaumioTheme.success)
+                        } else {
+                            Text("· " + bauplanZusammenfassung(warnungen: warnungen, hinweise: hinweise))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(warnungen > 0 ? BaumioTheme.accent : BaumioTheme.secondaryText)
+                        }
+                        Spacer()
+                        Text(bauplanOffen ? "▾" : "▸").foregroundStyle(BaumioTheme.secondaryText)
+                    }
+                }
+                .buttonStyle(.plain)
+                if bauplanOffen && !befunde.isEmpty {
+                    ForEach(befunde) { b in
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(b.schwere == "warnung" ? "⚠️" : "ℹ️")
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(b.text).font(.caption).foregroundStyle(BaumioTheme.primaryText)
+                                if let h = b.hinweis, !h.isEmpty {
+                                    Text(h).font(.caption2).foregroundStyle(BaumioTheme.secondaryText)
+                                }
+                                if let v = b.vorschlag, v.art == "aufgabe" {
+                                    Text("Vorschlag: „\(v.titel)“ als Termin oder Aufgabe anlegen.")
+                                        .font(.caption2).foregroundStyle(BaumioTheme.accent)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    Text("Richtwerte zur Orientierung, keine Fachplanung. Herstellerangaben und Messungen vor Ort haben Vorrang.")
+                        .font(.caption2).foregroundStyle(BaumioTheme.secondaryText)
+                }
+            }
+        }
+    }
 
     private var filteredSchedule: [ScheduleItem] {
         guard !searchText.isEmpty else { return model.schedule }
@@ -1650,6 +1745,8 @@ struct ScheduleView: View {
                 ForEach(modes, id: \.self) { Text($0).tag($0) }
             }
             .pickerStyle(.segmented)
+
+            if bauplanSichtbar { bauplanCheckCard }
 
             if viewMode == "Zeitstrahl" {
                 BaumioCard {
@@ -6391,6 +6488,19 @@ struct HelpView: View {
                     helpSection("Gewerke & Dokumente", entries: [
                         ("wrench.and.screwdriver", "Gewerke & Firmen", "Verwalte alle beteiligten Firmen und Kontakte. Kontakte können direkt aus dem iPhone-Adressbuch importiert werden."),
                         ("folder", "Dokumente", "Lade Pläne, Verträge und Bescheide hoch. Dokumente werden nach Kategorie sortiert und privat gespeichert.")
+                    ])
+
+                    helpSection("KI-Plan importieren", entries: [
+                        ("sparkles", "In 3 Schritten", "1. Plane dein Vorhaben mit ChatGPT, Claude oder einer anderen KI. 2. Schick deiner KI den Vorbereitungs-Prompt (im Web unter „KI-Plan importieren“ zum Kopieren): Projekt, Arbeitsschritte mit Gewerk, wer ausführt (Handwerker oder Eigenleistung), Dauer in Arbeitstagen und Abhängigkeiten, Kosten in Euro, Material mit Menge und Einzelpreis, To-dos und offene Fragen. 3. Antwort einfügen, prüfen (jeden Eintrag an/aus, Eigenleistung je Gewerk, Startdatum) und übernehmen."),
+                        ("square.stack.3d.up", "Was landet wo?", "Arbeitsschritte → Bauzeitplan (Arbeitstage, Abhängigkeiten), Gewerke → Firmen/Gewerke, Bauabschnitte → Bauphasen, Lohn/Pauschalen → Kosten, Produkte → Material, To-dos → Aufgaben, offene Fragen auf Wunsch → „Klären: …“-Aufgaben."),
+                        ("lightbulb", "Tipps & Eigenleistung", "Dauer in Arbeitstagen angeben, sonst schätzt die KI. Abhängigkeiten ausdrücklich nennen, sonst gilt die Listenreihenfolge. Material nicht zusätzlich als Kosten aufführen. Eigenleistung setzen: Baumio legt „Eigenleistung“ mit dem Gewerk als Typ an und markiert Lohnkosten bei Eigenleistung."),
+                        ("photo.on.rectangle", "Bilder, Pläne & Limits", "Pläne und Bilder landen unter Dokumente (Typ „Plan“) und auf Wunsch zusätzlich als Grundriss. Free: 3 KI-Importe pro Woche, 1 Projekt, 5 Gewerke pro Projekt. Pro: unbegrenzt. Der Text wird nur zur Auswertung an den KI-Dienst übermittelt und nicht gespeichert."),
+                    ])
+
+                    helpSection("Bauplan-Check", entries: [
+                        ("magnifyingglass", "Was wird geprüft?", "Warte- und Trocknungszeiten (z. B. Estrich bis zur Belegreife), Reihenfolge (z. B. Rohinstallation vor Beplankung) und fehlende Pflichtschritte (z. B. CM-Messung, Druckprobe). Mit Pro zusätzlich: plausible Dauer und auffällige Lohnkosten. Rückbau/Abbruch wie „Rückbau Fliesen“ gilt nicht als neue Arbeit."),
+                        ("crown", "Free vs. Pro", "Free prüft Wartezeiten, Reihenfolge und fehlende Schritte. Pro prüft zusätzlich Dauer und Kosten und zeigt den Bauplan-Check als Karte im Bauzeitplan (Termine & Zeitstrahl)."),
+                        ("info.circle", "Richtwerte = Orientierung", "Die Richtwerte dienen nur der Orientierung und ersetzen keine Fachplanung, Statik oder Herstellervorgaben. Herstellerangaben und Messungen vor Ort haben Vorrang. Der Check ist rein lesend."),
                     ])
 
                     helpSection("App anpassen", entries: [
