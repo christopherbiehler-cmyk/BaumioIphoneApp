@@ -46,6 +46,9 @@ final class BaumioAppViewModel {
     var timeLogs: [TimeLogItem] = []
     var handoverItems: [HandoverItem] = []
     var floorPlans: [FloorPlan] = []
+    /// Sichtbare Bauplan-Richtwerte (nur geprüfte, aktive Regeln).
+    var bauplanRegeln: [Richtwert] = []
+    private var bauplanRegelnLoaded = false
     var abnahmen: [AbnahmeRecord] = []
     var projectMembers: [ProjectMember] = []
     var pendingInvites: [ProjectMember] = []
@@ -938,6 +941,10 @@ final class BaumioAppViewModel {
         guard selectedProject?.id == project.id else { throw CancellationError() }
         trades = details.trades
         schedule = details.schedule
+        if !bauplanRegelnLoaded, let rules = try? await supabase.fetchBauplanRegeln(accessToken: accessToken) {
+            bauplanRegeln = rules
+            bauplanRegelnLoaded = true
+        }
         tasks = details.tasks
         materials = details.materials
         costs = details.costs

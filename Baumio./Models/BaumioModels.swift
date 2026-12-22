@@ -162,6 +162,7 @@ struct ScheduleItem: Identifiable, Hashable {
     var dependsOn: UUID? = nil
     var startTime: Date? = nil
     var endTime: Date? = nil
+    var tradeID: UUID? = nil
 }
 
 struct DiaryEntry: Identifiable, Hashable {

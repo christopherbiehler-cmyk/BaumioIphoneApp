@@ -667,10 +667,54 @@ struct SupabaseAppointmentRow: Decodable, Sendable {
     let date: String
     let status: String?
     let notes: String?
+    let durationDays: Int?
+    let blockedBy: UUID?
+    let timeStart: String?
+    let timeEnd: String?
+    let tradeID: UUID?
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, date, status, notes
+        case durationDays = "duration_days"
+        case blockedBy = "blocked_by"
+        case timeStart = "time_start"
+        case timeEnd = "time_end"
+        case tradeID = "trade_id"
+    }
+
+    private static let hmFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    private static func parseHm(_ raw: String?) -> Date? {
+        guard let raw, raw.count >= 5 else { return nil }
+        return hmFormatter.date(from: String(raw.prefix(5)))
+    }
 
     var appScheduleItem: ScheduleItem {
-        let (startTime, endTime, dependsOn, durationDays, cleanNotes) = AppointmentTimeCoder.decode(notes)
-        return ScheduleItem(id: id, title: title, date: BaumioDateFormatter.shared.date(from: date) ?? Date(), durationDays: durationDays, status: WorkStatus(appointmentValue: status), trade: "", notes: cleanNotes, dependsOn: dependsOn, startTime: startTime, endTime: endTime)
+        // #TIME-Kopf der Apps gewinnt; ohne Kopf gelten die Spalten (Web/Import).
+        let raw = notes ?? ""
+        let first = raw.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? raw
+        let hasHeader = first.hasPrefix("#TIME:")
+        let decoded = AppointmentTimeCoder.decode(notes)
+        let duration: Int
+        let depends: UUID?
+        let start: Date?
+        let end: Date?
+        if hasHeader {
+            duration = decoded.durationDays
+            depends = decoded.dependsOn
+            start = decoded.startTime
+            end = decoded.endTime
+        } else {
+            duration = max(durationDays ?? 1, 1)
+            depends = blockedBy
+            start = Self.parseHm(timeStart)
+            end = Self.parseHm(timeEnd)
+        }
+        return ScheduleItem(id: id, title: title, date: BaumioDateFormatter.shared.date(from: date) ?? Date(), durationDays: duration, status: WorkStatus(appointmentValue: status), trade: "", notes: decoded.userNotes, dependsOn: depends, startTime: start, endTime: end, tradeID: tradeID)
     }
 }
 
@@ -1811,7 +1855,7 @@ struct SupabaseService: Sendable {
 
     func fetchProjectDetails(projectID: UUID, accessToken: String) async throws -> ProjectDetails {
         async let trades: [SupabaseTradeRow] = fetchRows("trades", projectID: projectID, accessToken: accessToken, select: "id,name,company,trade_type,status,notes,budget,progress")
-        async let appointments: [SupabaseAppointmentRow] = fetchRows("appointments", projectID: projectID, accessToken: accessToken, select: "id,title,date,status,notes")
+        async let appointments: [SupabaseAppointmentRow] = fetchRows("appointments", projectID: projectID, accessToken: accessToken, select: "id,title,date,status,notes,duration_days,blocked_by,time_start,time_end,trade_id")
         async let todos: [SupabaseTodoRow] = fetchRows("project_todos", projectID: projectID, accessToken: accessToken, select: "id,title,priority,due_date,done")
         async let materials: [SupabaseMaterialRow] = fetchRows("materials", projectID: projectID, accessToken: accessToken, select: "id,name,quantity,unit,supplier,article_number,price_estimated,price_actual,status,notes")
         async let costs: [SupabaseCostRow] = fetchRows("costs", projectID: projectID, accessToken: accessToken, select: "id,description,category,amount,planned_amount,status,invoice_number,notes,invoice_date,due_date,labor_amount,machine_amount,travel_amount,warranty_end,payment_date,supplier")
@@ -1852,6 +1896,18 @@ struct SupabaseService: Sendable {
             floorPlans: floorPlanRows.map(\.appFloorPlan),
             abnahmen: abnahmenData.map(\.appAbnahme)
         )
+    }
+
+    /// Sichtbare Bauplan-Richtwerte (nur aktive und geprüfte Regeln) für Kunden.
+    func fetchBauplanRegeln(accessToken: String) async throws -> [Richtwert] {
+        let endpoint = try endpoint(path: "rest/v1/bau_richtwerte", query: [
+            URLQueryItem(name: "select", value: "*"),
+            URLQueryItem(name: "aktiv", value: "eq.true"),
+            URLQueryItem(name: "geprueft", value: "eq.true"),
+            URLQueryItem(name: "order", value: "id")
+        ])
+        let rows: [Richtwert] = try await sendRest(endpoint: endpoint, method: "GET", accessToken: accessToken)
+        return rows.filter { $0.aktiv && $0.geprueft }
     }
 
     private func fetchRows<ResponseBody: Decodable>(_ table: String, projectID: UUID, accessToken: String, select: String) async throws -> ResponseBody {
