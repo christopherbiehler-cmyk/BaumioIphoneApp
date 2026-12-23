@@ -619,6 +619,48 @@ final class BaumioAppViewModel {
         return ownerID == currentUserID
     }
 
+    // MARK: - KI-Plan-Import
+
+    /// Gesetzt → der Import-Screen „KI-Plan importieren“ wird als Sheet gezeigt (Vorauswahl optional).
+    var kiImportAnfrage: KIImportAnfrage?
+
+    /// Eigene Projekte, in die importiert werden darf (geteilte Projekte nicht).
+    var importZielProjekte: [Project] { projects.filter { isOwner(of: $0) } }
+
+    /// Führt eine Anfrage mit gültigem Token aus und wiederholt sie einmal nach abgelaufenem JWT.
+    private func mitToken<T>(_ work: (String) async throws -> T) async throws -> T {
+        let token = try await validAccessToken()
+        do {
+            return try await work(token)
+        } catch SupabaseError.unauthorized {
+            try await ensureFreshToken()
+            return try await work(try await validAccessToken())
+        }
+    }
+
+    /// Bestand früherer KI-Importe und Gewerknamen des Zielprojekts. Fehler → leerer Bestand.
+    func ladePlanBestand(projektID: UUID) async -> (bestand: PlanBestand, gewerke: [String]) {
+        let bestand = (try? await mitToken { try await supabase.ladePlanBestand(projectID: projektID, accessToken: $0) }) ?? PlanBestand()
+        let gewerke = (try? await mitToken { await supabase.ladeGewerkNamen(projectID: projektID, accessToken: $0) }) ?? []
+        return (bestand, gewerke)
+    }
+
+    func planAuswerten(text: String, bestehendeGewerke: [String], bestand: PlanBestand) async throws -> ImportPlan {
+        try await mitToken {
+            try await supabase.planAuswerten(text: text, bestehendeGewerke: bestehendeGewerke, bestand: bestand, accessToken: $0)
+        }
+    }
+
+    /// Speichert den Plan (RPC) und lädt danach die Projektdaten neu; das Zielprojekt wird ausgewählt.
+    func importierePlan(daten: [String: Any]) async throws -> PlanImportErgebnis {
+        let ergebnis = try await mitToken { try await supabase.importierePlan(daten: daten, accessToken: $0) }
+        try? await refreshProjectList()
+        if let id = UUID(uuidString: ergebnis.projektID), let ziel = projects.first(where: { $0.id == id }) {
+            selectProject(ziel)
+        }
+        return ergebnis
+    }
+
     func loadProjects() async throws {
         let accessToken = try await validAccessToken()
         projects = try await supabase.fetchProjects(accessToken: accessToken)

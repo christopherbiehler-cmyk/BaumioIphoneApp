@@ -1144,6 +1144,10 @@ struct ProjectsView: View {
                 PrimaryButton(title: "Projekt anlegen", systemImage: "plus", action: { showingEditor = true })
             }
 
+            SecondaryButton(title: "KI-Plan importieren", systemImage: "sparkles") {
+                model.kiImportAnfrage = KIImportAnfrage()
+            }
+
             if model.projects.isEmpty {
                 EmptyStateView(
                     title: "Keine Projekte vorhanden",
@@ -1169,6 +1173,9 @@ struct ProjectsView: View {
                                 if isOwned {
                                     Menu {
                                         Button("Bearbeiten") { editingProject = project }
+                                        Button("KI-Plan importieren", systemImage: "sparkles") {
+                                            model.kiImportAnfrage = KIImportAnfrage(projektID: project.id)
+                                        }
                                         Button("Löschen", role: .destructive) {
                                             deletingProject = project
                                         }

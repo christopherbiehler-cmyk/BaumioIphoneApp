@@ -39,6 +39,9 @@ struct ContentView: View {
         .sheet(isPresented: $showingWizard) {
             ProjectSetupWizardView(model: model, isPresented: $showingWizard)
         }
+        .sheet(item: $model.kiImportAnfrage) { anfrage in
+            KIImportView(model: model, anfrage: anfrage)
+        }
         .tint(BaumioTheme.accent)
         .appAppearance()
         .errorToast($model.actionError)
@@ -170,6 +173,7 @@ private struct iPhoneRootView: View {
     @AppStorage("customTabSections") private var tabString = "Projekte,Termine"
     @State private var showingCreateSheet = false
     @State private var pendingDestination: CreateDestination?
+    @State private var pendingKIImport = false
     @State private var activeDestination: CreateDestination?
     @State private var hapticTrigger = 0
 
@@ -200,11 +204,14 @@ private struct iPhoneRootView: View {
         }
         .baumioBackground()
         .sheet(isPresented: $showingCreateSheet, onDismiss: presentPendingDestination) {
-            CreateSheetView(model: model) { tile in
+            CreateSheetView(model: model, onSelect: { tile in
                 // Formular erst nach dem Schließen des Blatts öffnen (zwei Sheets gleichzeitig gehen nicht).
                 pendingDestination = destination(for: tile)
                 showingCreateSheet = false
-            }
+            }, onImport: {
+                pendingKIImport = true
+                showingCreateSheet = false
+            })
         }
         .sheet(item: $activeDestination) { destination in
             switch destination {
@@ -231,6 +238,11 @@ private struct iPhoneRootView: View {
     }
 
     private func presentPendingDestination() {
+        if pendingKIImport {
+            pendingKIImport = false
+            model.kiImportAnfrage = KIImportAnfrage()
+            return
+        }
         guard let pending = pendingDestination else { return }
         pendingDestination = nil
         activeDestination = pending
@@ -300,6 +312,7 @@ private struct iPhoneRootView: View {
 private struct CreateSheetView: View {
     @Bindable var model: BaumioAppViewModel
     let onSelect: (CreateTile) -> Void
+    let onImport: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
@@ -339,6 +352,28 @@ private struct CreateSheetView: View {
                     }
                 }
                 .padding(16)
+
+                Button(action: onImport) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "sparkles")
+                            .font(.title3)
+                            .foregroundStyle(BaumioTheme.accent)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("KI-Plan importieren").font(.subheadline.weight(.semibold)).foregroundStyle(BaumioTheme.primaryText)
+                            Text("Plan aus deinem KI-Chat übernehmen oder aktualisieren").font(.caption).foregroundStyle(BaumioTheme.secondaryText)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .background(BaumioTheme.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: BaumioTheme.cardRadius, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
+                .accessibilityLabel("KI-Plan importieren")
             }
             .background(BaumioTheme.background)
             .navigationTitle("Neu erfassen")

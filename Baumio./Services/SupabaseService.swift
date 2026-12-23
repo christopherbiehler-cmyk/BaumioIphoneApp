@@ -2390,6 +2390,208 @@ private struct SupabaseErrorResponse: Decodable {
 }
 private struct EmptySupabaseResponse: Decodable {}
 
+// MARK: - KI-Plan-Import (Edge Function plan-import, RPC importiere_plan)
+
+/// Fehler des KI-Imports mit deutschem Text. `importLimit` = Gratis-Grenze erreicht (Upgrade-Link anbieten).
+struct PlanImportFehler: LocalizedError {
+    let text: String
+    var importLimit = false
+    var errorDescription: String? { text }
+}
+
+struct PlanImportErgebnis: Equatable {
+    var projektID: String
+    var modus: String
+    var termine = 0
+    var kosten = 0
+    var material = 0
+    var aufgaben = 0
+    var geaendert = 0
+    var entfernt = 0
+    var uebersprungen = 0
+
+    var aktualisiert: Bool { modus == "aktualisieren" }
+}
+
+extension SupabaseService {
+    /// Edge Function `plan-import` (KI wertet den Text aus). Schreibt nichts in die Datenbank.
+    /// Der Plantext wird weder geloggt noch gespeichert.
+    func planAuswerten(text: String, bestehendeGewerke: [String], bestand: PlanBestand, accessToken: String) async throws -> ImportPlan {
+        guard let config, config.isConfigured else { throw SupabaseError.notConfigured }
+        var body: [String: Any] = [
+            "text": text.trimmingCharacters(in: .whitespacesAndNewlines),
+            "bestehende_gewerke": bestehendeGewerke,
+        ]
+        // Damit die KI bei einem überarbeiteten Plan die bisherigen Bezeichnungen beibehält.
+        if bestand.vorhanden {
+            body["bestehende_eintraege"] = [
+                "termine": Array(bestand.termine.map(\.titel).prefix(150)),
+                "kosten": Array(bestand.kosten.map(\.beschreibung).prefix(200)),
+                "material": Array(bestand.material.map(\.name).prefix(300)),
+                "aufgaben": Array(bestand.aufgaben.map(\.titel).prefix(100)),
+            ]
+        }
+        var request = URLRequest(url: try endpoint(path: "functions/v1/plan-import"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 90
+        request.setValue(config.anonKey, forHTTPHeaderField: "apikey")
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError where error.code == .timedOut {
+            throw PlanImportFehler(text: "Die Auswertung hat zu lange gedauert. Bitte versuche es mit einem kürzeren Text erneut.")
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+
+        guard status == 200 else {
+            if status == 401 { throw SupabaseError.unauthorized }
+            let code = json?["error"] as? String
+            let serverText = (json?["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text: String
+            switch code {
+            case "text_zu_kurz": text = serverText ?? "Der eingefügte Text ist zu kurz für einen Plan."
+            case "text_zu_lang": text = serverText ?? "Der Text ist zu lang (max. 60.000 Zeichen)."
+            case "import_limit", "ai_limit": text = serverText ?? "Du hast das Limit für KI-Importe erreicht. Bitte versuche es später wieder."
+            case "kein_projektplan": text = serverText ?? "In diesem Text habe ich keinen Bauplan gefunden."
+            default: text = serverText ?? "Der Plan konnte nicht ausgewertet werden. Bitte versuche es erneut."
+            }
+            throw PlanImportFehler(text: text, importLimit: code == "import_limit" || (status == 429 && code != "ai_limit"))
+        }
+        guard let plan = json?["plan"] else {
+            throw PlanImportFehler(text: "Der Plan konnte nicht ausgewertet werden. Bitte versuche es erneut.")
+        }
+        return normalisierePlan(plan)
+    }
+
+    /// RPC `importiere_plan` – atomar, RLS und Gratis-Grenzen greifen serverseitig.
+    func importierePlan(daten: [String: Any], accessToken: String) async throws -> PlanImportErgebnis {
+        let fehlgeschlagen = "Der Import ist fehlgeschlagen. Es wurde nichts gespeichert – bitte versuche es erneut."
+        var request = try restRequest(endpoint: try endpoint(path: "rest/v1/rpc/importiere_plan"), method: "POST", accessToken: accessToken)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.timeoutInterval = 60
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["p_daten": daten])
+
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+
+        guard 200..<300 ~= status else {
+            if status == 401 { throw SupabaseError.unauthorized }
+            let message = json?["message"] as? String
+            let hint = (json?["hint"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Gratis-Grenze des Servers: Premium-Hinweis wie überall in der App.
+            if let limit = PlanLimit.parse(message: message, hint: hint) {
+                Task { @MainActor in PlanLimitPresenter.present(text: limit.text) }
+                throw SupabaseError.planLimit(table: limit.table, text: limit.text)
+            }
+            throw PlanImportFehler(text: (hint?.isEmpty == false ? hint : nil) ?? fehlgeschlagen)
+        }
+        guard let obj = json, let projektID = obj["projekt_id"] as? String else {
+            throw PlanImportFehler(text: fehlgeschlagen)
+        }
+        func zahl(_ k: String) -> Int { (obj[k] as? NSNumber)?.intValue ?? 0 }
+        return PlanImportErgebnis(
+            projektID: projektID, modus: obj["modus"] as? String ?? "neu",
+            termine: zahl("termine"), kosten: zahl("kosten"), material: zahl("material"), aufgaben: zahl("aufgaben"),
+            geaendert: zahl("geaendert"), entfernt: zahl("entfernt"), uebersprungen: zahl("uebersprungen")
+        )
+    }
+
+    /// Liest Zeilen als lose JSON-Objekte (für den Import-Bestand).
+    private func planZeilen(_ table: String, select: String, filter: [URLQueryItem], accessToken: String) async throws -> [[String: Any]] {
+        let url = try endpoint(path: "rest/v1/\(table)", query: [URLQueryItem(name: "select", value: select)] + filter)
+        var request = try restRequest(endpoint: url, method: "GET", accessToken: accessToken)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, 200..<300 ~= http.statusCode else {
+            if (response as? HTTPURLResponse)?.statusCode == 401 { throw SupabaseError.unauthorized }
+            throw SupabaseError.invalidResponse
+        }
+        return (try JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
+    }
+
+    /// Einträge früherer KI-Importe im Projekt (import_id gesetzt) – Grundlage für „Plan aktualisieren“.
+    /// Fehler (z. B. Server noch ohne Import-Kennung) → leerer Bestand, dann wird wie bisher nur ergänzt.
+    func ladePlanBestand(projectID: UUID, accessToken: String) async throws -> PlanBestand {
+        let filter = [
+            URLQueryItem(name: "project_id", value: "eq.\(projectID.uuidString)"),
+            URLQueryItem(name: "import_id", value: "not.is.null"),
+        ]
+        func txt(_ o: [String: Any], _ k: String) -> String? { o[k] as? String }
+        func num(_ o: [String: Any], _ k: String) -> Double? {
+            if let n = o[k] as? NSNumber { return n.doubleValue }
+            return (o[k] as? String).flatMap(Double.init)
+        }
+        func stand(_ o: [String: Any]) -> ImportStand? { o["import_stand"] as? [String: Any] }
+
+        do {
+            let termine = try await planZeilen("appointments", select: "id,title,date,duration_days,status,import_stand", filter: filter, accessToken: accessToken)
+            let kosten = try await planZeilen("costs", select: "id,description,amount,status,import_stand", filter: filter, accessToken: accessToken)
+            let material = try await planZeilen("materials", select: "id,name,quantity,unit,price_estimated,status,import_stand", filter: filter, accessToken: accessToken)
+            let aufgaben = try await planZeilen("project_todos", select: "id,title,done,import_stand", filter: filter, accessToken: accessToken)
+
+            let letzter = try? await planZeilen(
+                "plan_importe", select: "created_at",
+                filter: [
+                    URLQueryItem(name: "project_id", value: "eq.\(projectID.uuidString)"),
+                    URLQueryItem(name: "order", value: "created_at.desc"),
+                    URLQueryItem(name: "limit", value: "1"),
+                ],
+                accessToken: accessToken
+            )
+
+            return PlanBestand(
+                letzterImport: letzter?.first.flatMap { txt($0, "created_at") },
+                termine: termine.compactMap { o in
+                    guard let id = txt(o, "id") else { return nil }
+                    return AltTermin(id: id, titel: txt(o, "title") ?? "", datum: txt(o, "date") ?? "",
+                                     dauerTage: Int(num(o, "duration_days") ?? 1), status: txt(o, "status"), importStand: stand(o))
+                },
+                kosten: kosten.compactMap { o in
+                    guard let id = txt(o, "id") else { return nil }
+                    return AltKosten(id: id, beschreibung: txt(o, "description") ?? "", betrag: num(o, "amount") ?? 0,
+                                     status: txt(o, "status"), importStand: stand(o))
+                },
+                material: material.compactMap { o in
+                    guard let id = txt(o, "id") else { return nil }
+                    return AltMaterial(id: id, name: txt(o, "name") ?? "", menge: num(o, "quantity") ?? 0, einheit: txt(o, "unit"),
+                                       preis: num(o, "price_estimated"), status: txt(o, "status"), importStand: stand(o))
+                },
+                aufgaben: aufgaben.compactMap { o in
+                    guard let id = txt(o, "id") else { return nil }
+                    return AltAufgabe(id: id, titel: txt(o, "title") ?? "", done: (o["done"] as? NSNumber)?.boolValue ?? false, importStand: stand(o))
+                }
+            )
+        } catch SupabaseError.unauthorized {
+            throw SupabaseError.unauthorized
+        } catch {
+            return PlanBestand()
+        }
+    }
+
+    /// Gewerknamen eines Projekts wie im Web: trade_type, sonst name.
+    func ladeGewerkNamen(projectID: UUID, accessToken: String) async -> [String] {
+        let rows = (try? await planZeilen(
+            "trades", select: "name,trade_type",
+            filter: [URLQueryItem(name: "project_id", value: "eq.\(projectID.uuidString)"), URLQueryItem(name: "order", value: "name")],
+            accessToken: accessToken
+        )) ?? []
+        return rows.compactMap { o in
+            let type = (o["trade_type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let name = (o["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let wert = type.isEmpty ? name : type
+            return wert.isEmpty ? nil : wert
+        }
+    }
+}
+
 enum BaumioDateFormatter {
     static let shared: DateFormatter = {
         let formatter = DateFormatter()
