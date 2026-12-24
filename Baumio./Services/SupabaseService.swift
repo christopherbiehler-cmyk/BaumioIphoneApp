@@ -199,6 +199,7 @@ struct SupabaseProject: Codable, Identifiable, Sendable {
     let progressByCosts: Int?
     let eigenkapital: Decimal?
     let kredit: Decimal?
+    let preisfaktor: Double?
     let floorPlanPath: String?
     let handoverSignedAt: String?
     let handoverSig1Path: String?
@@ -217,6 +218,7 @@ struct SupabaseProject: Codable, Identifiable, Sendable {
         case progressByCosts = "progress_by_costs"
         case eigenkapital
         case kredit
+        case preisfaktor
         case floorPlanPath = "floor_plan_path"
         case handoverSignedAt = "handover_signed_at"
         case handoverSig1Path = "handover_sig1_path"
@@ -237,12 +239,19 @@ struct SupabaseProject: Codable, Identifiable, Sendable {
             progressByCosts: progressByCosts ?? 0,
             eigenkapital: eigenkapital ?? 0,
             kredit: kredit ?? 0,
+            preisfaktor: Self.begrenzterPreisfaktor(preisfaktor),
             ownerUserID: userID,
             floorPlanPath: floorPlanPath,
             handoverSignedAt: handoverSignedAt.flatMap { ISO8601DateFormatter().date(from: $0) },
             handoverSig1Path: handoverSig1Path,
             handoverSig2Path: handoverSig2Path
         )
+    }
+
+    /// Fallback 1,0; auf 0,5…2,0 begrenzt.
+    static func begrenzterPreisfaktor(_ wert: Double?) -> Double {
+        guard let wert, wert.isFinite, wert > 0 else { return 1.0 }
+        return min(2.0, max(0.5, wert))
     }
 
     private static let dateFormatter = BaumioDateFormatter.shared
@@ -282,6 +291,8 @@ struct UpdateSupabaseProject: Encodable, Sendable {
     let kredit: Decimal
     /// nil = Spalte nicht anfassen; "" = Adresse löschen.
     var address: String? = nil
+    /// nil = Spalte nicht anfassen.
+    var preisfaktor: Double? = nil
 
     enum CodingKeys: String, CodingKey {
         case name, status, budget
@@ -291,6 +302,7 @@ struct UpdateSupabaseProject: Encodable, Sendable {
         case address
         case eigenkapital
         case kredit
+        case preisfaktor
     }
 }
 
@@ -387,7 +399,7 @@ struct NewSupabaseCost: Encodable, Sendable {
     }
 }
 
-struct NewSupabaseMaterial: Encodable, Sendable {
+nonisolated struct NewSupabaseMaterial: Encodable, Sendable {
     let projectID: UUID
     let name: String
     let quantity: Decimal
@@ -395,6 +407,8 @@ struct NewSupabaseMaterial: Encodable, Sendable {
     let supplier: String?
     let articleNumber: String?
     let priceEstimated: Decimal?
+    /// Nur gesetzt, wenn ausgefüllt (nil wird nicht gesendet).
+    var priceActual: Decimal? = nil
     let status: String
     let orderDate: String?
     let deliveryDate: String?
@@ -409,6 +423,7 @@ struct NewSupabaseMaterial: Encodable, Sendable {
         case supplier
         case articleNumber = "article_number"
         case priceEstimated = "price_estimated"
+        case priceActual = "price_actual"
         case status
         case orderDate = "order_date"
         case deliveryDate = "delivery_date"
@@ -528,16 +543,20 @@ struct UpdateSupabaseTodo: Encodable, Sendable {
     }
 }
 
-struct UpdateSupabaseMaterial: Encodable, Sendable {
+nonisolated struct UpdateSupabaseMaterial: Encodable, Sendable {
     let name: String
     let quantity: Decimal
     let unit: String
     let supplier: String?
     let articleNumber: String?
     let priceEstimated: Decimal?
+    let priceActual: Decimal?
     let status: String
     let notes: String?
     let url: String?
+    /// Nur gesetzt, wenn das Datum beim Statuswechsel noch leer war (nil wird nicht gesendet).
+    var orderDate: String? = nil
+    var deliveryDateActual: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case name
@@ -546,9 +565,42 @@ struct UpdateSupabaseMaterial: Encodable, Sendable {
         case supplier
         case articleNumber = "article_number"
         case priceEstimated = "price_estimated"
+        case priceActual = "price_actual"
         case status
         case notes
         case url
+        case orderDate = "order_date"
+        case deliveryDateActual = "delivery_date_actual"
+    }
+
+    /// Beide Preisfelder werden immer gesendet – leer = `null`, damit sich ein Preis auch wieder löschen lässt.
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(name, forKey: .name)
+        try c.encode(quantity, forKey: .quantity)
+        try c.encode(unit, forKey: .unit)
+        try c.encode(supplier, forKey: .supplier)
+        try c.encode(articleNumber, forKey: .articleNumber)
+        try c.encode(priceEstimated, forKey: .priceEstimated)
+        try c.encode(priceActual, forKey: .priceActual)
+        try c.encode(status, forKey: .status)
+        try c.encode(notes, forKey: .notes)
+        try c.encode(url, forKey: .url)
+        try c.encodeIfPresent(orderDate, forKey: .orderDate)
+        try c.encodeIfPresent(deliveryDateActual, forKey: .deliveryDateActual)
+    }
+}
+
+/// Statuswechsel eines Materialpostens; Bestell-/Lieferdatum nur, wenn sie noch leer waren.
+nonisolated struct UpdateSupabaseMaterialStatus: Encodable, Sendable {
+    let status: String
+    var orderDate: String? = nil
+    var deliveryDateActual: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case orderDate = "order_date"
+        case deliveryDateActual = "delivery_date_actual"
     }
 }
 
@@ -763,7 +815,7 @@ struct SupabaseTodoRow: Decodable, Sendable {
     }
 }
 
-struct SupabaseMaterialRow: Decodable, Sendable {
+nonisolated struct SupabaseMaterialRow: Decodable, Sendable {
     let id: UUID
     let name: String
     let quantity: Decimal?
@@ -775,6 +827,8 @@ struct SupabaseMaterialRow: Decodable, Sendable {
     let status: String?
     let notes: String?
     let url: String?
+    let orderDate: String?
+    let deliveryDateActual: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -788,6 +842,8 @@ struct SupabaseMaterialRow: Decodable, Sendable {
         case status
         case notes
         case url
+        case orderDate = "order_date"
+        case deliveryDateActual = "delivery_date_actual"
     }
 
     init(from decoder: Decoder) throws {
@@ -803,12 +859,14 @@ struct SupabaseMaterialRow: Decodable, Sendable {
         status = try c.decodeIfPresent(String.self, forKey: .status)
         notes = try c.decodeIfPresent(String.self, forKey: .notes)
         url = try c.decodeIfPresent(String.self, forKey: .url)
+        orderDate = try c.decodeIfPresent(String.self, forKey: .orderDate)
+        deliveryDateActual = try c.decodeIfPresent(String.self, forKey: .deliveryDateActual)
     }
 
-    var appMaterial: MaterialItem {
+    @MainActor var appMaterial: MaterialItem {
         let (fundingID, cleanNotes) = FundingLinkCoder.decode(notes)
-        // Wie die Website: tatsächlicher Preis bevorzugt, sonst geschätzter Preis (Einzelpreis).
-        return MaterialItem(id: id, name: name, quantity: quantity ?? 0, unit: unit ?? "Stück", supplier: supplier ?? "", articleNumber: articleNumber ?? "", price: priceActual ?? priceEstimated ?? 0, deliveryStatus: status?.displayStatus ?? "Geplant", trade: "", notes: cleanNotes, fundingItemID: fundingID, url: url ?? "")
+        // Beide Preise bleiben getrennt; `MaterialItem.price` nimmt wie die Website den tatsächlichen vor dem geschätzten.
+        return MaterialItem(id: id, name: name, quantity: quantity ?? 0, unit: unit ?? "Stück", supplier: supplier ?? "", articleNumber: articleNumber ?? "", priceEstimated: priceEstimated, priceActual: priceActual, deliveryStatus: status?.displayStatus ?? "Geplant", trade: "", notes: cleanNotes, fundingItemID: fundingID, url: url ?? "", orderDate: orderDate.map { String($0.prefix(10)) }, deliveryDateActual: deliveryDateActual.map { String($0.prefix(10)) })
     }
 }
 
@@ -1966,7 +2024,7 @@ struct SupabaseService: Sendable {
     }
 
     func fetchProjects(accessToken: String) async throws -> [Project] {
-        let fullSelect = "id,user_id,name,status,budget,start_date,end_date,description,progress_by_costs,eigenkapital,kredit,floor_plan_path,handover_signed_at,handover_sig1_path,handover_sig2_path"
+        let fullSelect = "id,user_id,name,status,budget,start_date,end_date,description,progress_by_costs,eigenkapital,kredit,preisfaktor,floor_plan_path,handover_signed_at,handover_sig1_path,handover_sig2_path"
         let baseSelect = "id,user_id,name,status,budget,start_date,end_date,description,progress_by_costs,eigenkapital,kredit"
         do {
             let ep = try endpoint(path: "rest/v1/projects", query: [
@@ -1998,7 +2056,7 @@ struct SupabaseService: Sendable {
         async let trades: [SupabaseTradeRow] = fetchRows("trades", projectID: projectID, accessToken: accessToken, select: "id,name,company,trade_type,status,notes,budget,progress")
         async let appointments: [SupabaseAppointmentRow] = fetchRows("appointments", projectID: projectID, accessToken: accessToken, select: "id,title,date,status,notes,duration_days,blocked_by,time_start,time_end,trade_id,location")
         async let todos: [SupabaseTodoRow] = fetchRows("project_todos", projectID: projectID, accessToken: accessToken, select: "id,title,priority,due_date,done")
-        async let materials: [SupabaseMaterialRow] = fetchRows("materials", projectID: projectID, accessToken: accessToken, select: "id,name,quantity,unit,supplier,article_number,price_estimated,price_actual,status,notes")
+        async let materials: [SupabaseMaterialRow] = fetchRows("materials", projectID: projectID, accessToken: accessToken, select: "id,name,quantity,unit,supplier,article_number,price_estimated,price_actual,status,notes,url,order_date,delivery_date_actual")
         async let costs: [SupabaseCostRow] = fetchRows("costs", projectID: projectID, accessToken: accessToken, select: "id,description,category,amount,planned_amount,status,invoice_number,notes,invoice_date,due_date,labor_amount,machine_amount,travel_amount,warranty_end,payment_date,supplier")
         async let quotes: [SupabaseQuoteRow] = fetchRows("quotes", projectID: projectID, accessToken: accessToken, select: "id,title,company,amount,valid_until,notes,is_selected,scope,quote_status")
         async let defects: [SupabaseDefectRow] = fetchRows("defects", projectID: projectID, accessToken: accessToken, select: "id,description,status,severity,importance,floor_plan_id,created_at")
@@ -2399,6 +2457,22 @@ struct PlanImportFehler: LocalizedError {
     var errorDescription: String? { text }
 }
 
+/// Ergebnis der RPC `import_rueckgaengig`.
+struct ImportRueckgaengigErgebnis: Equatable {
+    var projektID: String
+    var entfernt = 0
+    var behalten = 0
+    var wiederhergestellt = 0
+    var zurueckgesetzt = 0
+
+    /// Meldung nach erfolgreichem Zurücknehmen.
+    var meldung: String {
+        var text = "✅ Import rückgängig gemacht: \(entfernt) entfernt, \(zurueckgesetzt + wiederhergestellt) zurückgeholt"
+        if behalten > 0 { text += " · \(behalten) behalten (inzwischen erledigt oder geändert)" }
+        return text
+    }
+}
+
 struct PlanImportErgebnis: Equatable {
     var projektID: String
     var modus: String
@@ -2504,6 +2578,41 @@ extension SupabaseService {
         )
     }
 
+    /// RPC `import_rueckgaengig` – nimmt den letzten Import eines Projekts zurück.
+    /// Fehler des Servers liefern einen deutschen `hint`, der direkt angezeigt wird.
+    func importRueckgaengig(importID: String, accessToken: String) async throws -> ImportRueckgaengigErgebnis {
+        let fehlgeschlagen = "Rückgängig machen hat nicht geklappt. Bitte versuche es erneut."
+        var request = try restRequest(endpoint: try endpoint(path: "rest/v1/rpc/import_rueckgaengig"), method: "POST", accessToken: accessToken)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.timeoutInterval = 60
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["p_import": importID])
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError where [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost, .cannotFindHost].contains(error.code) {
+            throw PlanImportFehler(text: "Keine Verbindung. Bitte versuche es erneut.")
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+
+        guard 200..<300 ~= status else {
+            if status == 401 { throw SupabaseError.unauthorized }
+            let hint = (json?["hint"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw PlanImportFehler(text: (hint?.isEmpty == false ? hint : nil) ?? fehlgeschlagen)
+        }
+        guard let obj = json, let projektID = obj["projekt_id"] as? String else {
+            throw PlanImportFehler(text: fehlgeschlagen)
+        }
+        func zahl(_ k: String) -> Int { (obj[k] as? NSNumber)?.intValue ?? 0 }
+        return ImportRueckgaengigErgebnis(
+            projektID: projektID, entfernt: zahl("entfernt"), behalten: zahl("behalten"),
+            wiederhergestellt: zahl("wiederhergestellt"), zurueckgesetzt: zahl("zurueckgesetzt")
+        )
+    }
+
     /// Liest Zeilen als lose JSON-Objekte (für den Import-Bestand).
     private func planZeilen(_ table: String, select: String, filter: [URLQueryItem], accessToken: String) async throws -> [[String: Any]] {
         let url = try endpoint(path: "rest/v1/\(table)", query: [URLQueryItem(name: "select", value: select)] + filter)
@@ -2538,9 +2647,10 @@ extension SupabaseService {
             let aufgaben = try await planZeilen("project_todos", select: "id,title,done,import_stand", filter: filter, accessToken: accessToken)
 
             let letzter = try? await planZeilen(
-                "plan_importe", select: "created_at",
+                "plan_importe", select: "id,created_at",
                 filter: [
                     URLQueryItem(name: "project_id", value: "eq.\(projectID.uuidString)"),
+                    URLQueryItem(name: "rueckgaengig_am", value: "is.null"),
                     URLQueryItem(name: "order", value: "created_at.desc"),
                     URLQueryItem(name: "limit", value: "1"),
                 ],
@@ -2549,6 +2659,7 @@ extension SupabaseService {
 
             return PlanBestand(
                 letzterImport: letzter?.first.flatMap { txt($0, "created_at") },
+                letzterImportID: letzter?.first.flatMap { txt($0, "id") },
                 termine: termine.compactMap { o in
                     guard let id = txt(o, "id") else { return nil }
                     return AltTermin(id: id, titel: txt(o, "title") ?? "", datum: txt(o, "date") ?? "",

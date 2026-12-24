@@ -235,7 +235,7 @@ final class StoreManager {
         Task { [weak self] in
             for await result in Transaction.updates {
                 // Nur verifizierte Updates dieses Produkts werden gemeldet und abgeschlossen.
-                let snapshot = await self?.snapshot(of: result)
+                let snapshot = self?.snapshot(of: result)
                 if snapshot != nil, case .verified(let transaction) = result {
                     await transaction.finish()
                 }

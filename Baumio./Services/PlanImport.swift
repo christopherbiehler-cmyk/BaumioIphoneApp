@@ -12,7 +12,7 @@ import Foundation
 // Datumsangaben sind ISO-Strings (YYYY-MM-DD) – Vergleich ist lexikografisch.
 // ============================================================
 
-enum PlanGrenzen {
+nonisolated enum PlanGrenzen {
     static let gewerke = 40
     static let phasen = 20
     static let termine = 150
@@ -26,7 +26,7 @@ let planProjektTypen = ["neubau", "sanierung", "renovierung", "anbau", "sonstige
 let planKategorien = ["lohn", "material", "nebenkosten", "planung", "foerderung", "sonstiges"]
 let planPrioritaeten = ["low", "normal", "high"]
 
-struct PlanProjekt: Equatable {
+nonisolated struct PlanProjekt: Equatable {
     var name = "Importiertes Projekt"
     var typ = "sanierung"
     var beschreibung: String?
@@ -35,7 +35,7 @@ struct PlanProjekt: Equatable {
     var endDatum: String?
 }
 
-struct PlanGewerk: Equatable, Identifiable {
+nonisolated struct PlanGewerk: Equatable, Identifiable {
     let ref: String
     var name: String
     var eigenleistung: Bool
@@ -43,14 +43,14 @@ struct PlanGewerk: Equatable, Identifiable {
     var id: String { ref }
 }
 
-struct PlanPhase: Equatable, Identifiable {
+nonisolated struct PlanPhase: Equatable, Identifiable {
     let ref: String
     var name: String
     var aktiv = true
     var id: String { ref }
 }
 
-struct PlanTermin: Equatable, Identifiable {
+nonisolated struct PlanTermin: Equatable, Identifiable {
     let ref: String
     var titel: String
     var gewerkRef: String?
@@ -64,7 +64,7 @@ struct PlanTermin: Equatable, Identifiable {
     var id: String { ref }
 }
 
-struct PlanKosten: Equatable, Identifiable {
+nonisolated struct PlanKosten: Equatable, Identifiable {
     let id: String
     var beschreibung: String
     var betrag: Double
@@ -75,7 +75,7 @@ struct PlanKosten: Equatable, Identifiable {
     var aktiv = true
 }
 
-struct PlanMaterial: Equatable, Identifiable {
+nonisolated struct PlanMaterial: Equatable, Identifiable {
     let id: String
     var name: String
     var menge = 1.0
@@ -88,7 +88,7 @@ struct PlanMaterial: Equatable, Identifiable {
     var aktiv = true
 }
 
-struct PlanAufgabe: Equatable, Identifiable {
+nonisolated struct PlanAufgabe: Equatable, Identifiable {
     let id: String
     var titel: String
     var prioritaet = "normal"
@@ -96,7 +96,7 @@ struct PlanAufgabe: Equatable, Identifiable {
     var aktiv = true
 }
 
-struct ImportPlan: Equatable {
+nonisolated struct ImportPlan: Equatable {
     var projekt = PlanProjekt()
     var gewerke: [PlanGewerk] = []
     var phasen: [PlanPhase] = []
@@ -111,7 +111,7 @@ struct ImportPlan: Equatable {
 
 // MARK: - kleine Helfer (JSON aus der KI ist nicht vertrauenswürdig)
 
-enum PlanJSON {
+nonisolated enum PlanJSON {
     static func obj(_ v: Any?) -> [String: Any] { v as? [String: Any] ?? [:] }
     static func arr(_ v: Any?) -> [Any] { v as? [Any] ?? [] }
 
@@ -159,7 +159,7 @@ enum PlanJSON {
 
 // MARK: - Datum
 
-enum PlanDatum {
+nonisolated enum PlanDatum {
     private static let calendar: Calendar = {
         var c = Calendar(identifier: .gregorian)
         c.timeZone = TimeZone(identifier: "UTC")!
@@ -375,7 +375,7 @@ func normalisierePlan(_ roh: Any?) -> ImportPlan {
 
 // MARK: - 2. Terminplanung
 
-struct GeplanterTermin: Equatable {
+nonisolated struct GeplanterTermin: Equatable {
     let start: String
     let ende: String
     /// Vorgänger mit dem spätesten Ende (Baumio speichert eine Abhängigkeit pro Termin).
@@ -384,7 +384,7 @@ struct GeplanterTermin: Equatable {
     let verschoben: Bool
 }
 
-struct TerminPlanung: Equatable {
+nonisolated struct TerminPlanung: Equatable {
     var termine: [String: GeplanterTermin]
     var projektStart: String?
     var projektEnde: String?
@@ -495,7 +495,7 @@ func planeTermine(_ plan: ImportPlan, startDatum: String) -> TerminPlanung {
 
 // MARK: - 3. Payload für importiere_plan (neu / ergänzen)
 
-enum ImportZiel: Equatable {
+nonisolated enum ImportZiel: Equatable {
     case bestehend(projektID: String)
     case neu
 }
@@ -572,7 +572,7 @@ func neueGewerke(_ plan: ImportPlan, bestehend: [String]) -> [PlanGewerk] {
     return plan.gewerke.filter { $0.aktiv && !vorhanden.contains($0.name.trimmingCharacters(in: .whitespaces).lowercased()) }
 }
 
-struct PlanSummen: Equatable {
+nonisolated struct PlanSummen: Equatable {
     let kosten: Double
     let material: Double
     let gesamt: Double
@@ -584,7 +584,7 @@ func planSummen(_ plan: ImportPlan) -> PlanSummen {
     return PlanSummen(kosten: PlanJSON.rund2(kosten), material: PlanJSON.rund2(material), gesamt: PlanJSON.rund2(kosten + material))
 }
 
-struct PlanDoppelung: Equatable {
+nonisolated struct PlanDoppelung: Equatable {
     let materialID: String
     let kostenID: String
 }

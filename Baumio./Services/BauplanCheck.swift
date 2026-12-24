@@ -222,7 +222,8 @@ enum BauplanCheck {
         termine: [CheckTermin],
         material: [CheckMaterial],
         kosten: [CheckKosten],
-        pro: Bool
+        pro: Bool,
+        preisfaktor: Double = 1
     ) -> [Befund] {
         var befunde: [Befund] = []
         var texte: [String: String] = [:]
@@ -345,16 +346,22 @@ enum BauplanCheck {
                     let kat = k.kategorie
                     return (kat == "lohn" || kat == nil || kat == "sonstiges") && passt(t, r.vor, r.ausschluss)
                 }
+                // Regionales Preisniveau: Richtwerte skalieren.
+                let f = preisfaktor > 0 ? preisfaktor : 1
+                let kmin = wmin * f
+                let kmax = wmax * f
+                let prozent = Int(((f - 1) * 100).rounded())
+                let regional = f != 1 ? " (regional \(prozent > 0 ? "+" : "")\(prozent) %)" : ""
                 for k in posten {
                     let proEinheit = k.betrag / menge
-                    let spanne = "\(fmt(wmin))–\(fmt(wmax)) €/m²"
-                    if proEinheit < wmin * 0.6 {
+                    let spanne = "\(fmt(kmin))–\(fmt(kmax)) €/m²\(regional)"
+                    if proEinheit < kmin * 0.6 {
                         befunde.append(basis(
                             id: "\(r.id):\(k.id)", schwere: r.schwere,
                             text: "„\(k.beschreibung)“: \(fmt(k.betrag)) € für \(fmt(menge)) m² ≈ \(fmt(proEinheit)) €/m² – üblich \(spanne). Auffällig günstig, Leistungsumfang prüfen.",
                             refs: [], kostenID: k.id
                         ))
-                    } else if proEinheit > wmax * 1.5 {
+                    } else if proEinheit > kmax * 1.5 {
                         befunde.append(basis(
                             id: "\(r.id):\(k.id)", schwere: r.schwere,
                             text: "„\(k.beschreibung)“: \(fmt(k.betrag)) € für \(fmt(menge)) m² ≈ \(fmt(proEinheit)) €/m² – üblich \(spanne). Auffällig teuer, ggf. Vergleichsangebot einholen.",

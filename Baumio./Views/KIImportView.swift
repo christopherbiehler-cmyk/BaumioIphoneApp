@@ -72,6 +72,10 @@ struct KIImportView: View {
     @State private var loeschenBestaetigen = false
     @State private var edit: KIEditZiel?
     @State private var kopiert = false
+    @State private var rueckgaengigBestaetigen = false
+    @State private var rueckgaengigLaeuft = false
+    @State private var rueckgaengigMeldung: String?
+    @State private var rueckgaengigFehler: String?
 
     init(model: BaumioAppViewModel, anfrage: KIImportAnfrage) {
         self.model = model
@@ -150,7 +154,13 @@ struct KIImportView: View {
                 Button("Löschen und übernehmen", role: .destructive) { speichern() }
                 Button("Abbrechen", role: .cancel) {}
             } message: {
-                Text("\(zumLoeschen) Einträge werden aus dem Projekt gelöscht. Das lässt sich nicht rückgängig machen.")
+                Text("\(zumLoeschen) Einträge werden aus dem Projekt gelöscht. Du kannst den ganzen Import danach rückgängig machen.")
+            }
+            .alert("Letzten Import rückgängig machen?", isPresented: $rueckgaengigBestaetigen) {
+                Button("Rückgängig machen", role: .destructive) { importRueckgaengig() }
+                Button("Abbrechen", role: .cancel) {}
+            } message: {
+                Text("Neu angelegte Einträge aus dem Import vom \(letzterImportDatum ?? "–") werden entfernt, geänderte und gelöschte kommen in den alten Stand zurück. Was du inzwischen erledigt, bezahlt, bestellt oder selbst geändert hast, bleibt erhalten.")
             }
             .task(id: zielID) { await ladeBestand() }
             .onChange(of: plan) { neuBerechnen() }
@@ -199,13 +209,33 @@ struct KIImportView: View {
             }
 
             if hatFruehherenImport, let datum = letzterImportDatum {
-                Text("🔄 Für „\(zielName)“ gibt es schon einen KI-Import vom \(datum). Hast du den Plan mit deiner KI überarbeitet? Füge einfach den kompletten neuen Stand ein. Baumio zeigt dir vorher, was neu ist, was sich geändert hat und was entfällt – geändert wird erst, wenn du bestätigst.")
-                    .font(.footnote)
-                    .foregroundStyle(BaumioTheme.primaryText)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("🔄 Für „\(zielName)“ gibt es schon einen KI-Import vom \(datum). Hast du den Plan mit deiner KI überarbeitet? Füge einfach den kompletten neuen Stand ein. Baumio zeigt dir vorher, was neu ist, was sich geändert hat und was entfällt – geändert wird erst, wenn du bestätigst.")
+                        .font(.footnote)
+                        .foregroundStyle(BaumioTheme.primaryText)
+                    if bestand.letzterImportID != nil {
+                        Button { rueckgaengigBestaetigen = true } label: {
+                            Text(rueckgaengigLaeuft ? "Wird zurückgenommen …" : "↩︎ Letzten Import rückgängig machen")
+                                .font(.footnote.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(BaumioTheme.accent)
+                        .disabled(rueckgaengigLaeuft)
+                    }
+                    if let fehler = rueckgaengigFehler {
+                        Text(fehler).font(.footnote).foregroundStyle(BaumioTheme.danger)
+                    }
+                }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(BaumioTheme.info.opacity(0.12))
                     .clipShape(RoundedRectangle(cornerRadius: BaumioTheme.controlRadius, style: .continuous))
+            }
+
+            if let meldung = rueckgaengigMeldung {
+                Text(meldung)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(BaumioTheme.success)
             }
 
             BaumioCard {
@@ -458,7 +488,7 @@ struct KIImportView: View {
             CheckKosten(id: $0.id, beschreibung: $0.beschreibung, betrag: $0.betrag, kategorie: $0.kategorie,
                         gewerk: $0.gewerkRef.flatMap { gewerke[$0]?.name })
         }
-        return BauplanCheck.pruefeBauplan(regeln: model.bauplanRegeln, termine: termine, material: material, kosten: kosten, pro: model.isPro)
+        return BauplanCheck.pruefeBauplan(regeln: model.bauplanRegeln, termine: termine, material: material, kosten: kosten, pro: model.isPro, preisfaktor: zielProjekt?.preisfaktor ?? 1)
     }
 
     /// Übernimmt einen Vorschlag des Bauplan-Checks (Wartezeit als Termin, Aufgabe als To-do) in den Plan.
@@ -862,6 +892,26 @@ struct KIImportView: View {
         bestand = geladen.bestand
         bestehendeGewerke = geladen.gewerke
         bestandGeladen = true
+    }
+
+    private func importRueckgaengig() {
+        guard let importID = bestand.letzterImportID, !rueckgaengigLaeuft else { return }
+        rueckgaengigLaeuft = true
+        rueckgaengigFehler = nil
+        rueckgaengigMeldung = nil
+        Task {
+            do {
+                let e = try await model.importRueckgaengig(importID: importID)
+                rueckgaengigMeldung = e.meldung
+                // Der vorherige Import kann jetzt der letzte sein.
+                await ladeBestand()
+            } catch {
+                if case SupabaseError.planLimit = error {} else {
+                    rueckgaengigFehler = error.localizedDescription
+                }
+            }
+            rueckgaengigLaeuft = false
+        }
     }
 
     private func neuBerechnen() {

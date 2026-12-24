@@ -150,6 +150,24 @@ final class BauplanCheckTests: XCTestCase {
         XCTAssertTrue(BauplanCheck.pruefeBauplan(regeln: regeln, termine: [], material: material, kosten: kosten, pro: false).isEmpty)
     }
 
+    func testPreisfaktorSkaliertKostenRichtwerte() {
+        let material = [CheckMaterial(name: "Wandfliesen 30x60", menge: 10, einheit: "m²")]
+        func pruefe(_ betrag: Double, _ faktor: Double?) -> [Befund] {
+            let kosten = [CheckKosten(id: "k1", beschreibung: "Fliesenleger Lohn", betrag: betrag, kategorie: "lohn", gewerk: nil)]
+            if let faktor {
+                return BauplanCheck.pruefeBauplan(regeln: regeln, termine: [], material: material, kosten: kosten, pro: true, preisfaktor: faktor)
+            }
+            return BauplanCheck.pruefeBauplan(regeln: regeln, termine: [], material: material, kosten: kosten, pro: true)
+        }
+        // 130 €/m² > 80 · 1,5 = 120 → ohne Faktor ein Befund, mit 1,3 (104 · 1,5 = 156) keiner.
+        XCTAssertEqual(pruefe(1300, nil).filter { $0.regelID == "kosten-fliesen" }.count, 1)
+        XCTAssertTrue(pruefe(1300, 1.3).filter { $0.regelID == "kosten-fliesen" }.isEmpty)
+        // 200 €/m² bleibt auch mit 1,15 auffällig und nennt den regionalen Aufschlag.
+        let teuer = pruefe(2000, 1.15).first { $0.regelID == "kosten-fliesen" }
+        XCTAssertTrue(teuer?.text.contains("regional +15 %") == true)
+        XCTAssertFalse(pruefe(2000, nil).first { $0.regelID == "kosten-fliesen" }!.text.contains("regional"))
+    }
+
     func testEntwuerfeNurFuerAdmins() {
         let r = [regeln[0], Richtwert(id: "estrich-cs", art: "wartezeit", titel: "estrich-cs", geprueft: false)]
         XCTAssertEqual(BauplanCheck.sichtbareRegeln(r, admin: false).count, 1)

@@ -661,6 +661,16 @@ final class BaumioAppViewModel {
         return ergebnis
     }
 
+    /// Nimmt den letzten KI-Import zurück und lädt danach die Projektdaten neu.
+    func importRueckgaengig(importID: String) async throws -> ImportRueckgaengigErgebnis {
+        let ergebnis = try await mitToken { try await supabase.importRueckgaengig(importID: importID, accessToken: $0) }
+        try? await refreshProjectList()
+        if let id = UUID(uuidString: ergebnis.projektID), let ziel = projects.first(where: { $0.id == id }) {
+            selectProject(ziel)
+        }
+        return ergebnis
+    }
+
     func loadProjects() async throws {
         let accessToken = try await validAccessToken()
         projects = try await supabase.fetchProjects(accessToken: accessToken)
@@ -757,7 +767,7 @@ final class BaumioAppViewModel {
         handoverItems.removeAll { $0.id == item.id }
     }
 
-    func updateProject(_ project: Project, name: String, budget: Decimal, status: ProjectStatus, description: String, startDate: Date, endDate: Date, eigenkapital: Decimal = 0, kredit: Decimal = 0, address: String = "") async throws {
+    func updateProject(_ project: Project, name: String, budget: Decimal, status: ProjectStatus, description: String, startDate: Date, endDate: Date, eigenkapital: Decimal = 0, kredit: Decimal = 0, address: String = "", preisfaktor: Double? = nil) async throws {
         let accessToken = try await validAccessToken()
         try await supabase.update(
             UpdateSupabaseProject(name: name, status: status.supabaseValue, budget: budget,
@@ -766,7 +776,8 @@ final class BaumioAppViewModel {
                                   description: description.nilIfEmpty,
                                   eigenkapital: eigenkapital,
                                   kredit: kredit,
-                                  address: address.nilIfEmpty ?? (project.address.isEmpty ? nil : "")),
+                                  address: address.nilIfEmpty ?? (project.address.isEmpty ? nil : ""),
+                                  preisfaktor: preisfaktor),
             in: "projects", id: project.id, accessToken: accessToken
         )
         if let i = projects.firstIndex(where: { $0.id == project.id }) {
@@ -779,6 +790,7 @@ final class BaumioAppViewModel {
             projects[i].plannedEndDate = endDate
             projects[i].eigenkapital = eigenkapital
             projects[i].kredit = kredit
+            if let preisfaktor { projects[i].preisfaktor = preisfaktor }
         }
         if selectedProject?.id == project.id {
             selectedProject?.name = name
@@ -790,6 +802,7 @@ final class BaumioAppViewModel {
             selectedProject?.plannedEndDate = endDate
             selectedProject?.eigenkapital = eigenkapital
             selectedProject?.kredit = kredit
+            if let preisfaktor { selectedProject?.preisfaktor = preisfaktor }
         }
     }
 
@@ -1115,7 +1128,10 @@ final class BaumioAppViewModel {
         handoverItems = details.handoverItems
         funding = details.funding
         reviews = details.reviews
-        floorPlans = details.floorPlans.sorted { $0.sortOrder < $1.sortOrder }
+        // Stabil nach sort_order (Web-Uploads können gleiche Werte haben → Reihenfolge der Antwort bleibt dann erhalten).
+        floorPlans = details.floorPlans.enumerated()
+            .sorted { $0.element.sortOrder != $1.element.sortOrder ? $0.element.sortOrder < $1.element.sortOrder : $0.offset < $1.offset }
+            .map(\.element)
         abnahmen = details.abnahmen
         recalcTradeDerived()
         await refreshStorageUsage()
@@ -1358,7 +1374,7 @@ final class BaumioAppViewModel {
         return created
     }
 
-    func createMaterial(name: String, quantity: Decimal, unit: String, supplier: String, articleNumber: String, price: Decimal, status: String, orderDate: Date?, deliveryDate: Date?, notes: String, fundingItemID: UUID? = nil, url: String = "") async throws {
+    func createMaterial(name: String, quantity: Decimal, unit: String, supplier: String, articleNumber: String, price: Decimal, priceActual: Decimal? = nil, status: String, orderDate: Date?, deliveryDate: Date?, notes: String, fundingItemID: UUID? = nil, url: String = "") async throws {
         let context = try await supabaseContext()
         let encodedNotes = FundingLinkCoder.encode(fundingID: fundingItemID, userNotes: notes)
         let rows: [SupabaseMaterialRow] = try await supabase.insertReturning(
@@ -1370,6 +1386,7 @@ final class BaumioAppViewModel {
                 supplier: supplier.nilIfEmpty,
                 articleNumber: articleNumber.nilIfEmpty,
                 priceEstimated: price,
+                priceActual: priceActual,
                 status: status,
                 orderDate: orderDate.map(BaumioDateFormatter.string(from:)),
                 deliveryDate: deliveryDate.map(BaumioDateFormatter.string(from:)),
@@ -1717,12 +1734,35 @@ final class BaumioAppViewModel {
         }
     }
 
+    /// Bestell-/Lieferdatum beim Statuswechsel: „bestellt“ setzt order_date, „geliefert“ delivery_date_actual – jeweils nur, wenn noch leer (wie im Web).
+    nonisolated static func materialStatusDates(_ material: MaterialItem, status: String, today: String) -> (orderDate: String?, deliveryDateActual: String?) {
+        (
+            status == "bestellt" && (material.orderDate ?? "").isEmpty ? today : nil,
+            status == "geliefert" && (material.deliveryDateActual ?? "").isEmpty ? today : nil
+        )
+    }
+
     func updateMaterialStatus(_ material: MaterialItem, status: String) async throws {
         let context = try await supabaseContext()
-        try await supabase.update(UpdateSupabaseStatus(status: status), in: "materials", id: material.id, accessToken: context.accessToken)
+        let today = BaumioDateFormatter.string(from: Date())
+        let dates = Self.materialStatusDates(material, status: status, today: today)
+        try await supabase.update(
+            UpdateSupabaseMaterialStatus(status: status, orderDate: dates.orderDate, deliveryDateActual: dates.deliveryDateActual),
+            in: "materials", id: material.id, accessToken: context.accessToken
+        )
         if let index = materials.firstIndex(where: { $0.id == material.id }) {
             materials[index].deliveryStatus = status.displayStatus
+            if let d = dates.orderDate { materials[index].orderDate = d }
+            if let d = dates.deliveryDateActual { materials[index].deliveryDateActual = d }
         }
+    }
+
+    /// Bearbeiten ist erlaubt für Eigentümer und für Mitglieder mit Rolle „Bearbeiter“; ohne bekannte Rolle nur Lesezugriff.
+    var canEditSelectedProject: Bool {
+        guard let project = selectedProject else { return false }
+        if isOwner(of: project) { return true }
+        guard let mail = supabaseSession?.user?.email?.lowercased() else { return false }
+        return projectMembers.first { $0.invitedEmail.lowercased() == mail }?.role == .editor
     }
 
     func updateCostStatus(_ cost: CostItem, status: String) async throws {
@@ -1925,9 +1965,10 @@ final class BaumioAppViewModel {
         }
     }
 
-    func updateMaterial(_ material: MaterialItem, name: String, quantity: Decimal, unit: String, supplier: String, articleNumber: String, price: Decimal, status: String, notes: String, fundingItemID: UUID? = nil, url: String = "") async throws {
+    func updateMaterial(_ material: MaterialItem, name: String, quantity: Decimal, unit: String, supplier: String, articleNumber: String, priceEstimated: Decimal?, priceActual: Decimal?, status: String, notes: String, fundingItemID: UUID? = nil, url: String = "") async throws {
         let context = try await supabaseContext()
         let encodedNotes = FundingLinkCoder.encode(fundingID: fundingItemID, userNotes: notes)
+        let dates = Self.materialStatusDates(material, status: status, today: BaumioDateFormatter.string(from: Date()))
         try await supabase.update(
             UpdateSupabaseMaterial(
                 name: name,
@@ -1935,10 +1976,13 @@ final class BaumioAppViewModel {
                 unit: unit.isEmpty ? "Stück" : unit,
                 supplier: supplier.nilIfEmpty,
                 articleNumber: articleNumber.nilIfEmpty,
-                priceEstimated: price,
+                priceEstimated: priceEstimated,
+                priceActual: priceActual,
                 status: status,
                 notes: encodedNotes,
-                url: url.nilIfEmpty
+                url: url.nilIfEmpty,
+                orderDate: dates.orderDate,
+                deliveryDateActual: dates.deliveryDateActual
             ),
             in: "materials",
             id: material.id,
@@ -1950,7 +1994,10 @@ final class BaumioAppViewModel {
             materials[i].unit = unit.isEmpty ? "Stück" : unit
             materials[i].supplier = supplier
             materials[i].articleNumber = articleNumber
-            materials[i].price = price
+            materials[i].priceEstimated = priceEstimated
+            materials[i].priceActual = priceActual
+            if let d = dates.orderDate { materials[i].orderDate = d }
+            if let d = dates.deliveryDateActual { materials[i].deliveryDateActual = d }
             materials[i].deliveryStatus = status.displayStatus
             materials[i].notes = notes
             materials[i].fundingItemID = fundingItemID

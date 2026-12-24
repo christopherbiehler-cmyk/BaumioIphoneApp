@@ -19,7 +19,7 @@ import Foundation
 
 typealias ImportStand = [String: Any]
 
-struct AltTermin {
+nonisolated struct AltTermin {
     let id: String
     let titel: String
     let datum: String
@@ -28,7 +28,7 @@ struct AltTermin {
     let importStand: ImportStand?
 }
 
-struct AltKosten {
+nonisolated struct AltKosten {
     let id: String
     let beschreibung: String
     let betrag: Double
@@ -36,7 +36,7 @@ struct AltKosten {
     let importStand: ImportStand?
 }
 
-struct AltMaterial {
+nonisolated struct AltMaterial {
     let id: String
     let name: String
     let menge: Double
@@ -46,16 +46,18 @@ struct AltMaterial {
     let importStand: ImportStand?
 }
 
-struct AltAufgabe {
+nonisolated struct AltAufgabe {
     let id: String
     let titel: String
     let done: Bool
     let importStand: ImportStand?
 }
 
-struct PlanBestand {
+nonisolated struct PlanBestand {
     /// ISO-Zeitpunkt des letzten Imports.
     var letzterImport: String?
+    /// Id des letzten, nicht zurückgenommenen Imports (für „Letzten Import rückgängig machen“).
+    var letzterImportID: String?
     var termine: [AltTermin] = []
     var kosten: [AltKosten] = []
     var material: [AltMaterial] = []
@@ -66,7 +68,7 @@ struct PlanBestand {
 
 // MARK: - Ergebnis
 
-enum PlanListe: CaseIterable {
+nonisolated enum PlanListe: CaseIterable {
     case termine, kosten, material, aufgaben
 
     var icon: String {
@@ -89,16 +91,16 @@ enum PlanListe: CaseIterable {
     }
 }
 
-enum AbgleichArt { case neu, geaendert, gleich, entfaellt }
+nonisolated enum AbgleichArt { case neu, geaendert, gleich, entfaellt }
 
-struct Feldaenderung: Equatable {
+nonisolated struct Feldaenderung: Equatable {
     let feld: String
     let label: String
     let alt: String
     let neu: String
 }
 
-struct AbgleichEintrag: Identifiable, Equatable {
+nonisolated struct AbgleichEintrag: Identifiable, Equatable {
     /// Eindeutig in der Liste (für Auswahl-State).
     let schluessel: String
     let liste: PlanListe
@@ -122,7 +124,7 @@ struct AbgleichEintrag: Identifiable, Equatable {
     var id: String { schluessel }
 }
 
-struct AbgleichZahlen: Equatable {
+nonisolated struct AbgleichZahlen: Equatable {
     let neu: Int
     let geaendert: Int
     let gleich: Int
@@ -169,12 +171,12 @@ func aehnlichkeit(_ a: String, _ b: String) -> Double {
 private let schwelle = 0.5 // darunter keine Zuordnung
 private let sicher = 0.85  // darunter als „unsicher“ markieren
 
-private struct Zuordnung {
+private nonisolated struct Zuordnung {
     let altIdx: Int
     let score: Double
 }
 
-private struct Paar {
+private nonisolated struct Paar {
     let n: Int
     let a: Int
     let s: Double

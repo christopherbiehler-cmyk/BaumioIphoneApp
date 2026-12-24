@@ -302,6 +302,23 @@ struct ProjectSetupWizardView: View {
                     withAnimation { step = 1 }
                 }
                 .disabled(projectName.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                // Hinweis für alle, die ihren Plan schon mit einer KI erarbeitet haben.
+                Button {
+                    isPresented = false
+                    Task {
+                        // Erst nach dem Schließen des Assistenten öffnen (zwei Sheets gleichzeitig gehen nicht).
+                        try? await Task.sleep(for: .milliseconds(600))
+                        model.kiImportAnfrage = KIImportAnfrage()
+                    }
+                } label: {
+                    Text("✨ Plan schon mit KI erstellt? Importieren")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(BaumioTheme.accent)
+                .accessibilityLabel("Plan schon mit KI erstellt? Importieren")
             }
             .padding()
         }
@@ -1678,7 +1695,7 @@ struct ScheduleView: View {
                 gewerk: gewerk
             )
         }
-        return BauplanCheck.pruefeBauplan(regeln: model.bauplanRegeln, termine: termine, material: material, kosten: kosten, pro: model.isPro)
+        return BauplanCheck.pruefeBauplan(regeln: model.bauplanRegeln, termine: termine, material: material, kosten: kosten, pro: model.isPro, preisfaktor: model.selectedProject?.preisfaktor ?? 1)
     }
 
     private func bauplanZusammenfassung(warnungen: Int, hinweise: Int) -> String {
@@ -2174,7 +2191,15 @@ struct MaterialsView: View {
                             .accessibilityLabel("Material bearbeiten oder löschen")
                         }
                         HStack {
-                            Text(material.price.euroString).font(.headline)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(material.price.euroString + (material.priceActual != nil ? " (tatsächlich)" : "")).font(.headline)
+                                if let ist = material.priceActual, let schaetz = material.priceEstimated, ist != schaetz {
+                                    let diff = (ist - schaetz) * material.quantity
+                                    Text("\(diff > 0 ? "+" : "−")\((diff < 0 ? -diff : diff).euroString) gegenüber Schätzung")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(diff > 0 ? BaumioTheme.danger : BaumioTheme.success)
+                                }
+                            }
                             Spacer()
                             Menu {
                                 ForEach(statusUpdates, id: \.0) { title, value in
@@ -3295,6 +3320,36 @@ private struct MonthlyPaidEntry: Identifiable {
 
 struct CostsView: View {
     @Bindable var model: BaumioAppViewModel
+
+    /// Materialposten in der Kostenübersicht: bearbeitbar (gleicher Editor wie in der Materialliste), außer bei Lesezugriff.
+    @ViewBuilder
+    private func materialZeile(_ m: MaterialItem) -> some View {
+        let canEdit = model.canEditSelectedProject
+        let inhalt = HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(m.name).font(.subheadline).foregroundStyle(BaumioTheme.primaryText)
+                Text("\(m.quantity.formatted()) \(m.unit) · \((m.price * m.quantity).euroString)\(m.priceActual != nil ? " (tatsächlich)" : "") · \(m.deliveryStatus)")
+                    .font(.caption).foregroundStyle(BaumioTheme.secondaryText)
+            }
+            Spacer(minLength: 0)
+            StatusBadge(title: "aus Materialliste", color: BaumioTheme.secondaryText)
+            if canEdit {
+                Image(systemName: "pencil").font(.caption).foregroundStyle(BaumioTheme.accent)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(BaumioTheme.secondaryText)
+            }
+        }
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+        if canEdit {
+            Button { editingItem = .material(m) } label: { inhalt }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(m.name) bearbeiten")
+        } else {
+            inhalt
+        }
+        Divider()
+    }
+
     @State private var showingEditor = false
     @State private var editingItem: EditingItem?
     @State private var showingScanner = false
@@ -3516,6 +3571,15 @@ struct CostsView: View {
                             Text("Bezahlt: \(totals.paid.euroString)")
                                 .font(.footnote.bold())
                                 .foregroundStyle(BaumioTheme.secondaryText)
+                            DisclosureGroup("Einzelne Posten (\(model.materials.count))") {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    ForEach(model.materials) { m in
+                                        materialZeile(m)
+                                    }
+                                }
+                            }
+                            .font(.footnote.bold())
+                            .tint(BaumioTheme.accent)
                         }
                     }
                 }
@@ -6498,15 +6562,18 @@ struct HelpView: View {
                     ])
 
                     helpSection("KI-Plan importieren", entries: [
-                        ("sparkles", "In 3 Schritten", "1. Plane dein Vorhaben mit ChatGPT, Claude oder einer anderen KI. 2. Schick deiner KI den Vorbereitungs-Prompt (im Web unter „KI-Plan importieren“ zum Kopieren): Projekt, Arbeitsschritte mit Gewerk, wer ausführt (Handwerker oder Eigenleistung), Dauer in Arbeitstagen und Abhängigkeiten, Kosten in Euro, Material mit Menge und Einzelpreis, To-dos und offene Fragen. 3. Antwort einfügen, prüfen (jeden Eintrag an/aus, Eigenleistung je Gewerk, Startdatum) und übernehmen."),
+                        ("sparkles", "In 3 Schritten", "1. Plane dein Vorhaben mit ChatGPT, Claude oder einer anderen KI. 2. Schick deiner KI den Vorbereitungs-Prompt (in der App unter „KI-Plan importieren“ mit „Text kopieren“): Projekt, Arbeitsschritte mit Gewerk, wer ausführt (Handwerker oder Eigenleistung), Dauer in Arbeitstagen und Abhängigkeiten, Kosten in Euro, Material mit Menge und Einzelpreis, To-dos und offene Fragen. 3. Antwort einfügen, prüfen (jeden Eintrag an/aus, Eigenleistung je Gewerk, Startdatum) und übernehmen."),
                         ("square.stack.3d.up", "Was landet wo?", "Arbeitsschritte → Bauzeitplan (Arbeitstage, Abhängigkeiten), Gewerke → Firmen/Gewerke, Bauabschnitte → Bauphasen, Lohn/Pauschalen → Kosten, Produkte → Material, To-dos → Aufgaben, offene Fragen auf Wunsch → „Klären: …“-Aufgaben."),
                         ("lightbulb", "Tipps & Eigenleistung", "Dauer in Arbeitstagen angeben, sonst schätzt die KI. Abhängigkeiten ausdrücklich nennen, sonst gilt die Listenreihenfolge. Material nicht zusätzlich als Kosten aufführen. Eigenleistung setzen: Baumio legt „Eigenleistung“ mit dem Gewerk als Typ an und markiert Lohnkosten bei Eigenleistung."),
-                        ("photo.on.rectangle", "Bilder, Pläne & Limits", "Pläne und Bilder landen unter Dokumente (Typ „Plan“) und auf Wunsch zusätzlich als Grundriss. Free: 3 KI-Importe pro Woche, 1 Projekt, 5 Gewerke pro Projekt. Pro: unbegrenzt. Der Text wird nur zur Auswertung an den KI-Dienst übermittelt und nicht gespeichert."),
+                        ("arrow.triangle.2.circlepath", "Plan überarbeitet? Aktualisieren", "Hast du den Plan mit deiner KI weiterentwickelt, lass dir den kompletten neuen Stand geben und importiere ihn ins selbe Projekt. Baumio gleicht mit dem früheren Import ab: Neues wird ergänzt, Geändertes (z. B. Dauer, Menge, Betrag) zeigt alt → neu und wird aktualisiert, Einträge, die nicht mehr im Plan stehen, werden nur gelöscht, wenn du sie anhakst. Erledigte Aufgaben und Termine, bezahlte Kosten, bestelltes Material und bereits begonnene Termine bleiben immer unverändert (🔒). Hast du einen Eintrag nach dem Import selbst geändert, bleibt deine Version, außer du hakst die Änderung an."),
+                        ("arrow.uturn.backward", "Import rückgängig machen", "Hat ein Import nicht gepasst, wähle im KI-Import dasselbe Projekt und tippe auf „Letzten Import rückgängig machen“. Neu angelegte Termine, Kosten, Material und Aufgaben werden entfernt; was beim Aktualisieren geändert oder gelöscht wurde, kommt in den vorherigen Stand zurück. Es geht immer nur der letzte Import eines Projekts. Was du inzwischen erledigt, bezahlt, bestellt oder selbst geändert hast, bleibt erhalten."),
+                        ("lock.shield", "Limits & Datenschutz", "Free: 3 KI-Importe pro Woche, 1 Projekt, 5 Gewerke pro Projekt. Pro: unbegrenzt. Der Text wird nur zur Auswertung an den KI-Dienst übermittelt und nicht gespeichert."),
                     ])
 
                     helpSection("Bauplan-Check", entries: [
                         ("magnifyingglass", "Was wird geprüft?", "Warte- und Trocknungszeiten (z. B. Estrich bis zur Belegreife), Reihenfolge (z. B. Rohinstallation vor Beplankung) und fehlende Pflichtschritte (z. B. CM-Messung, Druckprobe). Mit Pro zusätzlich: plausible Dauer und auffällige Lohnkosten. Rückbau/Abbruch wie „Rückbau Fliesen“ gilt nicht als neue Arbeit."),
                         ("crown", "Free vs. Pro", "Free prüft Wartezeiten, Reihenfolge und fehlende Schritte. Pro prüft zusätzlich Dauer und Kosten und zeigt den Bauplan-Check als Karte im Bauzeitplan (Termine & Zeitstrahl)."),
+                        ("eurosign.circle", "Kosten (Pro)", "Das Preisniveau deiner Region stellst du unter Projekt bearbeiten → Preisniveau deiner Region ein (ländlich −15 %, Großstadt +15 %, teurer Ballungsraum +30 %)."),
                         ("info.circle", "Richtwerte = Orientierung", "Die Richtwerte dienen nur der Orientierung und ersetzen keine Fachplanung, Statik oder Herstellervorgaben. Herstellerangaben und Messungen vor Ort haben Vorrang. Der Check ist rein lesend."),
                     ])
 
@@ -7315,6 +7382,7 @@ struct QuickAddView: View {
     @State private var quickAddPhotoData: Data?
     @State private var quickAddPhotoItem: PhotosPickerItem?
     @State private var showingQuickAddCamera = false
+    @State private var priceActualText: String = ""
     @State private var materialURL: String = ""
     @State private var defectPinX: Double? = nil
     @State private var defectPinY: Double? = nil
@@ -7446,7 +7514,7 @@ struct QuickAddView: View {
             unit = item.unit
             supplier = item.supplier
             articleNumber = item.articleNumber
-            secondary = decimalPlainString(item.price)
+            secondary = item.priceEstimated.map(decimalPlainString) ?? ""
             status = rawStatusValue(item.deliveryStatus)
             notes = item.notes
             fundingItemID = item.fundingItemID
@@ -7518,6 +7586,8 @@ struct QuickAddView: View {
 
         let initialMaterialURL: String
         if case .material(let item) = editing { initialMaterialURL = item.url } else { initialMaterialURL = "" }
+        let initialPriceActual: String
+        if case .material(let item) = editing { initialPriceActual = item.priceActual.map(decimalPlainString) ?? "" } else { initialPriceActual = "" }
 
         _title = State(initialValue: title)
         _secondary = State(initialValue: secondary)
@@ -7559,6 +7629,7 @@ struct QuickAddView: View {
         _appointmentStartTime = State(initialValue: appointmentStartTime)
         _appointmentEndTime = State(initialValue: appointmentEndTime)
         _materialURL = State(initialValue: initialMaterialURL)
+        _priceActualText = State(initialValue: initialPriceActual)
         _appointmentDays = State(initialValue: appointmentDays)
         _costTradeID = State(initialValue: costTradeID)
         _quickAddPhotoData = State(initialValue: nil)
@@ -7661,8 +7732,19 @@ struct QuickAddView: View {
                         TextField("Einheit", text: $unit)
                         TextField("Lieferant", text: $supplier)
                         TextField("Artikelnummer", text: $articleNumber)
-                        TextField("Preis/Einheit (€)", text: $secondary)
+                        TextField("Preis/Einheit geschätzt (€)", text: $secondary)
                             .decimalOnly($secondary)
+                        VStack(alignment: .leading, spacing: 4) {
+                            TextField("Tatsächlicher Preis/Einheit (€)", text: $priceActualText)
+                                .decimalOnly($priceActualText)
+                            Text("leer = geschätzter Preis gilt")
+                                .font(.caption)
+                                .foregroundStyle(BaumioTheme.secondaryText)
+                        }
+                        let summe = materialLiveSumme
+                        Text("Gesamt: \(summe.betrag.euroString) (\(summe.tatsaechlich ? "tatsächlicher Preis" : "geschätzt"))")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(BaumioTheme.primaryText)
                         TextField("Produktlink (optional)", text: $materialURL)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
@@ -8049,7 +8131,7 @@ struct QuickAddView: View {
         case .material:
             // Bestell- und Lieferdatum nur für tatsächlich bestelltes Material setzen.
             let isOrdered = status != "geplant"
-            try await model.createMaterial(name: title, quantity: decimal(amount, fallback: 1), unit: unit, supplier: supplier, articleNumber: articleNumber, price: decimal(secondary), status: status, orderDate: isOrdered ? date : nil, deliveryDate: isOrdered ? endDate : nil, notes: notes, fundingItemID: fundingItemID, url: materialURL)
+            try await model.createMaterial(name: title, quantity: decimal(amount, fallback: 1), unit: unit, supplier: supplier, articleNumber: articleNumber, price: decimal(secondary), priceActual: optionalDecimal(priceActualText), status: status, orderDate: isOrdered ? date : nil, deliveryDate: isOrdered ? endDate : nil, notes: notes, fundingItemID: fundingItemID, url: materialURL)
         case .cost:
             let createdCost = try await model.createCost(
                 title: title, amount: decimal(amount), category: category,
@@ -8099,7 +8181,7 @@ struct QuickAddView: View {
         case .task(let item):
             try await model.updateTask(item, title: title, priority: status == "geplant" ? "normal" : status, dueDate: date)
         case .material(let item):
-            try await model.updateMaterial(item, name: title, quantity: decimal(amount, fallback: 1), unit: unit, supplier: supplier, articleNumber: articleNumber, price: decimal(secondary), status: status, notes: notes, fundingItemID: fundingItemID, url: materialURL)
+            try await model.updateMaterial(item, name: title, quantity: decimal(amount, fallback: 1), unit: unit, supplier: supplier, articleNumber: articleNumber, priceEstimated: optionalDecimal(secondary), priceActual: optionalDecimal(priceActualText), status: status, notes: notes, fundingItemID: fundingItemID, url: materialURL)
         case .cost(let item):
             try await model.updateCost(
                 item, title: title, amount: decimal(amount), category: category,
@@ -8137,6 +8219,19 @@ struct QuickAddView: View {
     private func decimal(_ value: String, fallback: Decimal = 0) -> Decimal {
         Decimal(string: value.replacingOccurrences(of: ",", with: ".")) ?? fallback
     }
+
+    /// Leeres oder ungültiges Feld → nil (wird als `null` gespeichert).
+    private func optionalDecimal(_ value: String) -> Decimal? {
+        let t = value.trimmingCharacters(in: .whitespaces)
+        return t.isEmpty ? nil : Decimal(string: t.replacingOccurrences(of: ",", with: "."))
+    }
+
+    /// Live-Summe im Material-Editor: Menge × (tatsächlicher, sonst geschätzter Einzelpreis).
+    private var materialLiveSumme: (betrag: Decimal, tatsaechlich: Bool) {
+        let menge = decimal(amount, fallback: 1)
+        let ist = optionalDecimal(priceActualText)
+        return (menge * (ist ?? optionalDecimal(secondary) ?? 0), ist != nil)
+    }
 }
 
 struct ProjectEditorView: View {
@@ -8152,6 +8247,9 @@ struct ProjectEditorView: View {
     @State private var endDate = Date().addingTimeInterval(60 * 60 * 24 * 180)
     @State private var eigenkapital = ""
     @State private var kredit = ""
+    /// Regionales Preisniveau (nur beim Bearbeiten). Wird nur gesendet, wenn der Nutzer es ändert.
+    @State private var preisfaktor = 1.0
+    @State private var preisfaktorGeaendert = false
     @State private var isSaving = false
     @State private var errorMessage: String?
     @State private var coverImageData: Data?
@@ -8209,6 +8307,22 @@ struct ProjectEditorView: View {
                     TextField("Beschreibung", text: $description, axis: .vertical)
                         .lineLimit(3...6)
                         .accessibilityLabel("Beschreibung")
+                }
+
+                if editing != nil {
+                    Section {
+                        Picker("Preisniveau deiner Region", selection: Binding(
+                            get: { preisfaktor },
+                            set: { preisfaktor = $0; preisfaktorGeaendert = true }
+                        )) {
+                            ForEach(Self.preisniveaus, id: \.faktor) { Text($0.titel).tag($0.faktor) }
+                            if !Self.preisniveaus.contains(where: { abs($0.faktor - preisfaktor) < 0.001 }) {
+                                Text("Eigener Wert (×\(preisfaktor.formatted(.number.precision(.fractionLength(0...2)).locale(Locale(identifier: "de_DE")))))").tag(preisfaktor)
+                            }
+                        }
+                    } footer: {
+                        Text("Der Bauplan-Check passt die üblichen Handwerkerpreise daran an.")
+                    }
                 }
 
                 Section("Finanzierung") {
@@ -8294,6 +8408,13 @@ struct ProjectEditorView: View {
             .appendingPathComponent("project_cover_\(projectID.uuidString).jpg")
     }
 
+    private static let preisniveaus: [(faktor: Double, titel: String)] = [
+        (0.85, "Ländlich (ca. −15 %)"),
+        (1.0, "Bundesdurchschnitt"),
+        (1.15, "Großstadt (ca. +15 %)"),
+        (1.3, "Teurer Ballungsraum, z. B. München (ca. +30 %)"),
+    ]
+
     private func prefill() {
         guard let project = editing else { return }
         name = project.name
@@ -8305,6 +8426,7 @@ struct ProjectEditorView: View {
         endDate = project.plannedEndDate
         eigenkapital = project.eigenkapital > 0 ? NSDecimalNumber(decimal: project.eigenkapital).stringValue : ""
         kredit = project.kredit > 0 ? NSDecimalNumber(decimal: project.kredit).stringValue : ""
+        preisfaktor = project.preisfaktor
         coverImageData = try? Data(contentsOf: Self.coverImageURL(for: project.id))
     }
 
@@ -8318,7 +8440,7 @@ struct ProjectEditorView: View {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             if let project = editing {
-                try await model.updateProject(project, name: trimmedName, budget: parsedBudget, status: status, description: description.trimmingCharacters(in: .whitespacesAndNewlines), startDate: startDate, endDate: endDate, eigenkapital: parsedEigenkapital, kredit: parsedKredit, address: address.trimmingCharacters(in: .whitespacesAndNewlines))
+                try await model.updateProject(project, name: trimmedName, budget: parsedBudget, status: status, description: description.trimmingCharacters(in: .whitespacesAndNewlines), startDate: startDate, endDate: endDate, eigenkapital: parsedEigenkapital, kredit: parsedKredit, address: address.trimmingCharacters(in: .whitespacesAndNewlines), preisfaktor: preisfaktorGeaendert ? preisfaktor : nil)
                 saveCoverImage(for: project.id)
             } else {
                 try await model.createProject(name: trimmedName, budget: parsedBudget, status: status, description: description.trimmingCharacters(in: .whitespacesAndNewlines), startDate: startDate, endDate: endDate, address: address.trimmingCharacters(in: .whitespacesAndNewlines))

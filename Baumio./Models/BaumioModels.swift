@@ -107,6 +107,8 @@ struct Project: Identifiable, Hashable {
     /// Finanzierungsübersicht – Eigenkapital und Baudarlehen (separat von Budget).
     var eigenkapital: Decimal = 0
     var kredit: Decimal = 0
+    /// Regionales Preisniveau (0,5–2,0; 1 = Bundesdurchschnitt) für den Bauplan-Check.
+    var preisfaktor: Double = 1.0
     /// Supabase user_id des Projektbesitzers – nil bedeutet eigenes Projekt (Demo-Modus).
     var ownerUserID: UUID? = nil
     var floorPlanPath: String? = nil
@@ -194,12 +196,22 @@ struct MaterialItem: Identifiable, Hashable {
     var unit: String
     var supplier: String
     var articleNumber: String
-    var price: Decimal
+    /// Geschätzter Einzelpreis (price_estimated).
+    var priceEstimated: Decimal?
+    /// Tatsächlicher Einzelpreis laut Rechnung (price_actual).
+    var priceActual: Decimal?
     var deliveryStatus: String
     var trade: String
     var notes: String
     var fundingItemID: UUID? = nil
     var url: String = ""
+    /// Bestelldatum (YYYY-MM-DD), falls gesetzt.
+    var orderDate: String? = nil
+    /// Tatsächliches Lieferdatum (YYYY-MM-DD), falls gesetzt.
+    var deliveryDateActual: String? = nil
+
+    /// Einzelpreis für alle Summen: tatsächlicher Preis, sonst geschätzter, sonst 0.
+    var price: Decimal { priceActual ?? priceEstimated ?? 0 }
 }
 
 struct PhotoRef: Identifiable, Hashable {

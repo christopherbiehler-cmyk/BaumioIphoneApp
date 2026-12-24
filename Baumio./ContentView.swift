@@ -45,6 +45,11 @@ struct ContentView: View {
         .tint(BaumioTheme.accent)
         .appAppearance()
         .errorToast($model.actionError)
+        // baumio://ki-import öffnet den KI-Plan-Import (z. B. aus einer Teilen-Erweiterung oder Kurzbefehlen).
+        .onOpenURL { url in
+            guard url.scheme == "baumio", url.host == "ki-import", model.isAuthenticated else { return }
+            model.kiImportAnfrage = KIImportAnfrage()
+        }
         .task {
             PlanLimitPresenter.onShowPro = { model.selectedSection = .pricing }
             await model.restoreSession()
