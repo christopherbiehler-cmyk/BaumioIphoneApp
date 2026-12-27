@@ -2112,6 +2112,9 @@ struct MaterialsView: View {
     @State private var searchText = ""
     @State private var statusFilter = "Alle"
     @State private var supplierFilter = "Alle"
+    /// Filter nach Bauphase und Raum (nil = alle).
+    @State private var phaseFilter: UUID?
+    @State private var areaFilter: UUID?
     @State private var csvMaterialSheet: ShareableURL?
 
     private let statusOptions = ["Alle", "Geplant", "Bestellt", "Geliefert", "Verbaut", "Retour"]
@@ -2137,107 +2140,142 @@ struct MaterialsView: View {
                 || material.notes.localizedCaseInsensitiveContains(searchText)
             let matchesStatus = statusFilter == "Alle" || material.deliveryStatus == statusFilter
             let matchesSupplier = supplierFilter == "Alle" || material.supplier == supplierFilter
-            return matchesSearch && matchesStatus && matchesSupplier
+            let matchesPhase = phaseFilter == nil || material.phaseID == phaseFilter
+            let matchesArea = areaFilter == nil || material.areaID == areaFilter
+            return matchesSearch && matchesStatus && matchesSupplier && matchesPhase && matchesArea
         }
     }
 
+    /// Gefilterte Materialien, gruppiert nach Bereich (Reihenfolge nach `sort_order`).
+    private var gruppen: [MaterialGruppe] {
+        MaterialSortierung.gruppieren(filteredMaterials)
+    }
+
+    private func haptik(_ stil: UIImpactFeedbackGenerator.FeedbackStyle) {
+        UIImpactFeedbackGenerator(style: stil).impactOccurred()
+    }
+
     var body: some View {
-        ListScreen(title: "Materialliste", subtitle: "Mengen, Einheiten, Preise und Lieferstatus") {
-            PrimaryButton(title: "Material anlegen", systemImage: "plus", action: { showingEditor = true })
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 18) {
+                    SectionHeader(title: "Materialliste", subtitle: "Mengen, Einheiten, Preise und Lieferstatus")
 
-            if model.materials.isEmpty {
-                EmptyStateView(
-                    title: "Keine Materialien",
-                    message: "Erfasse Material mit Menge, Preis und Lieferstatus – die Summen fließen in die Kostenübersicht ein.",
-                    systemImage: "shippingbox"
-                )
-            }
+                    PrimaryButton(title: "Material anlegen", systemImage: "plus", action: { showingEditor = true })
 
-            BaumioCard {
-                VStack(alignment: .leading, spacing: 12) {
-                    TextField("Material, Händler oder Artikelnummer suchen", text: $searchText)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityLabel("Materialsuche")
+                    if model.materials.isEmpty {
+                        EmptyStateView(
+                            title: "Keine Materialien",
+                            message: "Erfasse Material mit Menge, Preis und Lieferstatus – die Summen fließen in die Kostenübersicht ein.",
+                            systemImage: "shippingbox"
+                        )
+                    }
 
-                    HStack {
-                        Picker("Status", selection: $statusFilter) {
-                            ForEach(statusOptions, id: \.self) { Text($0).tag($0) }
+                    BaumioCard {
+                        VStack(alignment: .leading, spacing: 12) {
+                            TextField("Material, Händler oder Artikelnummer suchen", text: $searchText)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .accessibilityLabel("Materialsuche")
+
+                            HStack {
+                                Picker("Status", selection: $statusFilter) {
+                                    ForEach(statusOptions, id: \.self) { Text($0).tag($0) }
+                                }
+                                .pickerStyle(.menu)
+
+                                Picker("Händler", selection: $supplierFilter) {
+                                    ForEach(suppliers, id: \.self) { Text($0).tag($0) }
+                                }
+                                .pickerStyle(.menu)
+                            }
+
+                            if !model.constructionPhases.isEmpty || !model.areas.isEmpty {
+                                HStack {
+                                    Picker("Bauphase", selection: $phaseFilter) {
+                                        Text("Alle Phasen").tag(UUID?.none)
+                                        ForEach(model.constructionPhases) { Text($0.name).tag(UUID?.some($0.id)) }
+                                    }
+                                    .pickerStyle(.menu)
+
+                                    Picker("Raum", selection: $areaFilter) {
+                                        Text("Alle Räume").tag(UUID?.none)
+                                        ForEach(model.areas) { Text($0.name).tag(UUID?.some($0.id)) }
+                                    }
+                                    .pickerStyle(.menu)
+                                }
+                            }
                         }
-                        .pickerStyle(.menu)
-
-                        Picker("Händler", selection: $supplierFilter) {
-                            ForEach(suppliers, id: \.self) { Text($0).tag($0) }
-                        }
-                        .pickerStyle(.menu)
                     }
                 }
+                .listRowInsets(EdgeInsets(top: 20, leading: 20, bottom: 8, trailing: 20))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             }
 
-            ForEach(filteredMaterials) { material in
-                BaumioCard {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .top) {
-                            ItemLine(icon: "shippingbox", title: material.name, subtitle: "\(material.quantity.formatted()) \(material.unit) · \(material.supplier.isEmpty ? "Kein Händler" : material.supplier)", tint: BaumioTheme.accent)
-                            Spacer()
-                            Menu {
-                                Button("Bearbeiten") { editingItem = .material(material) }
-                                Button("Löschen", role: .destructive) {
+            ForEach(gruppen) { gruppe in
+                Section {
+                    ForEach(gruppe.items) { material in
+                        materialKarte(material)
+                            .listRowInsets(EdgeInsets(top: 7, leading: 20, bottom: 7, trailing: 20))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                            // Nach rechts wischen: bearbeiten (öffnet das bestehende Bearbeiten-Sheet).
+                            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                Button {
+                                    editingItem = .material(material)
+                                } label: {
+                                    Label("Bearbeiten", systemImage: "pencil")
+                                }
+                                .tint(.blue)
+                            }
+                            // Nach links wischen: löschen – erst nach Rückfrage (kein Full-Swipe, damit nichts ungefragt verschwindet).
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(role: .destructive) {
                                     deletingMaterial = material
-                                }
-                            } label: {
-                                Image(systemName: "ellipsis.circle").foregroundStyle(BaumioTheme.secondaryText).font(.title3).frame(width: 44, height: 44)
-                            }
-                            .accessibilityLabel("Material bearbeiten oder löschen")
-                        }
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(material.price.euroString + (material.priceActual != nil ? " (tatsächlich)" : "")).font(.headline)
-                                if let ist = material.priceActual, let schaetz = material.priceEstimated, ist != schaetz {
-                                    let diff = (ist - schaetz) * material.quantity
-                                    Text("\(diff > 0 ? "+" : "−")\((diff < 0 ? -diff : diff).euroString) gegenüber Schätzung")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(diff > 0 ? BaumioTheme.danger : BaumioTheme.success)
+                                } label: {
+                                    Label("Löschen", systemImage: "trash")
                                 }
                             }
-                            Spacer()
-                            Menu {
-                                ForEach(statusUpdates, id: \.0) { title, value in
-                                    Button(title) {
-                                        model.handle { try await model.updateMaterialStatus(material, status: value) }
-                                    }
-                                }
-                            } label: {
-                                StatusBadge(title: material.deliveryStatus, color: material.deliveryStatus == "Geliefert" || material.deliveryStatus == "Verbaut" ? BaumioTheme.success : BaumioTheme.warning)
-                            }
-                            .accessibilityLabel("Materialstatus ändern")
-                        }
-                        .foregroundStyle(BaumioTheme.primaryText)
-                        if !material.articleNumber.isEmpty {
-                            Text("Artikelnummer: \(material.articleNumber)").font(.footnote).foregroundStyle(BaumioTheme.secondaryText)
-                        }
-                        if !material.url.isEmpty, let url = URL(string: material.url) {
-                            Link(destination: url) {
-                                Label("Produktlink öffnen", systemImage: "link")
-                                    .font(.footnote.bold())
-                                    .foregroundStyle(BaumioTheme.accent)
-                            }
-                        }
-                        Text(material.notes).font(.footnote).foregroundStyle(BaumioTheme.secondaryText)
                     }
+                    // Verschieben innerhalb des Bereichs (im Bearbeiten-Modus über EditButton).
+                    .onMove { von, nach in
+                        haptik(.medium)
+                        model.moveMaterials(bereich: gruppe.bereich, sichtbar: gruppe.items, from: von, to: nach)
+                    }
+                } header: {
+                    Text(gruppe.titel)
+                        .font(.headline)
+                        .foregroundStyle(BaumioTheme.primaryText)
+                        .textCase(nil)
+                        .padding(.horizontal, 4)
                 }
             }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .navigationTitle("Materialliste")
+        .baumioBackground()
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                // Bearbeiten-Modus: zeigt die Verschieben-Griffe der Einträge.
+                EditButton()
+                    .disabled(model.materials.isEmpty)
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    var rows: [[String]] = [["Name", "Menge", "Einheit", "Preis (€)", "Lieferant", "Artikelnummer", "Status"]]
-                    for m in model.materials {
-                        rows.append([m.name, "\(m.quantity)", m.unit, "\(m.price)", m.supplier, m.articleNumber, m.deliveryStatus])
+                    // Baumio-Pro-Funktion (isPro umfasst Pro und Business).
+                    guard model.isPro else {
+                        model.actionError = "Der CSV-Export ist eine Baumio-Pro-Funktion."
+                        return
                     }
-                    if let url = csvURL(rows, fileName: "Baumio_Material.csv") { csvMaterialSheet = ShareableURL(url: url) }
+                    if let url = MaterialCSV.writeFile(for: model.materials, projectName: model.selectedProject?.name) {
+                        csvMaterialSheet = ShareableURL(url: url)
+                    } else {
+                        model.actionError = "Die CSV-Datei konnte nicht erstellt werden."
+                    }
                 } label: {
-                    Label("Als CSV exportieren", systemImage: "tablecells")
+                    Label("Als CSV exportieren", systemImage: model.isPro ? "tablecells" : "lock.fill")
                 }
                 .disabled(model.materials.isEmpty)
             }
@@ -2251,13 +2289,111 @@ struct MaterialsView: View {
         .sheet(item: $csvMaterialSheet) { shareable in
             ShareSheet(items: [shareable.url])
         }
-        .alert("Material löschen?", isPresented: Binding(get: { deletingMaterial != nil }, set: { if !$0 { deletingMaterial = nil } })) {
-            Button("Abbrechen", role: .cancel) { deletingMaterial = nil }
+        .confirmationDialog(
+            "Material löschen?",
+            isPresented: Binding(get: { deletingMaterial != nil }, set: { if !$0 { deletingMaterial = nil } }),
+            titleVisibility: .visible,
+            presenting: deletingMaterial
+        ) { material in
             Button("Löschen", role: .destructive) {
-                if let m = deletingMaterial { model.handle { try await model.deleteMaterial(m) }; deletingMaterial = nil }
+                haptik(.heavy)
+                model.handle { try await model.deleteMaterial(material) }
             }
-        } message: {
-            Text("\(deletingMaterial?.name ?? "dieses Material") wird unwiderruflich gelöscht.")
+            Button("Abbrechen", role: .cancel) {}
+        } message: { material in
+            Text("\(material.name) wird unwiderruflich gelöscht.")
+        }
+    }
+
+    /// „🔧 Gewerk · 🏗 Phase · 📍 Raum · 🗓 Arbeitsschritt“ – nur vorhandene Teile.
+    private func zuordnungsZeile(_ material: MaterialItem) -> String? {
+        var teile: [String] = []
+        if let id = material.tradeID, let t = model.trades.first(where: { $0.id == id }) {
+            teile.append("🔧 " + (t.company.isEmpty ? t.name : t.company))
+        }
+        if let id = material.phaseID, let p = model.constructionPhases.first(where: { $0.id == id }) {
+            teile.append("🏗 " + p.name)
+        }
+        if let id = material.areaID, let a = model.areas.first(where: { $0.id == id }) {
+            teile.append("📍 " + a.name)
+        }
+        if let id = material.appointmentID, let s = model.schedule.first(where: { $0.id == id }) {
+            teile.append("🗓 " + s.title)
+        }
+        return teile.isEmpty ? nil : teile.joined(separator: " · ")
+    }
+
+    /// Eine Materialkarte als Listenzeile.
+    @ViewBuilder
+    private func materialKarte(_ material: MaterialItem) -> some View {
+        BaumioCard {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top) {
+                    if let bild = URL(string: material.imageURL), !material.imageURL.isEmpty {
+                        AsyncImage(url: bild) { phase in
+                            if let image = phase.image {
+                                image.resizable().scaledToFit()
+                            } else {
+                                Color.clear
+                            }
+                        }
+                        .frame(width: 64, height: 64)
+                        .background(Color.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .accessibilityHidden(true)
+                    }
+                    ItemLine(icon: "shippingbox", title: material.name, subtitle: "\(material.quantity.formatted()) \(material.unit) · \(material.supplier.isEmpty ? "Kein Händler" : material.supplier)", tint: BaumioTheme.accent)
+                    Spacer()
+                    Menu {
+                        Button("Bearbeiten") { editingItem = .material(material) }
+                        Button("Löschen", role: .destructive) {
+                            deletingMaterial = material
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle").foregroundStyle(BaumioTheme.secondaryText).font(.title3).frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Material bearbeiten oder löschen")
+                }
+                if let zuordnung = zuordnungsZeile(material) {
+                    Text(zuordnung)
+                        .font(.caption)
+                        .foregroundStyle(BaumioTheme.secondaryText)
+                }
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(material.price.euroString + (material.priceActual != nil ? " (tatsächlich)" : "")).font(.headline)
+                        if let ist = material.priceActual, let schaetz = material.priceEstimated, ist != schaetz {
+                            let diff = (ist - schaetz) * material.quantity
+                            Text("\(diff > 0 ? "+" : "−")\((diff < 0 ? -diff : diff).euroString) gegenüber Schätzung")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(diff > 0 ? BaumioTheme.danger : BaumioTheme.success)
+                        }
+                    }
+                    Spacer()
+                    Menu {
+                        ForEach(statusUpdates, id: \.0) { title, value in
+                            Button(title) {
+                                model.handle { try await model.updateMaterialStatus(material, status: value) }
+                            }
+                        }
+                    } label: {
+                        StatusBadge(title: material.deliveryStatus, color: material.deliveryStatus == "Geliefert" || material.deliveryStatus == "Verbaut" ? BaumioTheme.success : BaumioTheme.warning)
+                    }
+                    .accessibilityLabel("Materialstatus ändern")
+                }
+                .foregroundStyle(BaumioTheme.primaryText)
+                if !material.articleNumber.isEmpty {
+                    Text("Artikelnummer: \(material.articleNumber)").font(.footnote).foregroundStyle(BaumioTheme.secondaryText)
+                }
+                if !material.url.isEmpty, let url = URL(string: material.url) {
+                    Link(destination: url) {
+                        Label("Produktlink öffnen", systemImage: "link")
+                            .font(.footnote.bold())
+                            .foregroundStyle(BaumioTheme.accent)
+                    }
+                }
+                Text(material.notes).font(.footnote).foregroundStyle(BaumioTheme.secondaryText)
+            }
         }
     }
 }
@@ -5015,45 +5151,76 @@ struct DefectsView: View {
         }
     }
 
-    var body: some View {
-        ScreenScaffold(title: "Mängel-Matrix", subtitle: "Fristen, Verantwortliche, Prioritäten und PDF-Export") {
-            PrimaryButton(title: "Mangel erfassen", systemImage: "plus", action: { showingEditor = true })
-
-            SecondaryButton(title: "Mängelliste als PDF", systemImage: "square.and.arrow.up") {
-                if let url = PDFExporter.export(DefectsPDFPage(defects: model.defects, projectName: model.selectedProject?.name ?? "Projekt", exportDate: Date(), project: model.selectedProject), fileName: "Maengelliste.pdf") {
-                    exportSheet = ShareableURL(url: url)
-                }
+    /// Pro: PDF, Export nach Gewerk und Grundriss.
+    @ViewBuilder
+    private var proActions: some View {
+        SecondaryButton(title: "Mängelliste als PDF", systemImage: "square.and.arrow.up") {
+            if let url = PDFExporter.export(DefectsPDFPage(defects: model.defects, projectName: model.selectedProject?.name ?? "Projekt", exportDate: Date(), project: model.selectedProject), fileName: "Maengelliste.pdf") {
+                exportSheet = ShareableURL(url: url)
             }
-            .disabled(model.defects.isEmpty)
+        }
+        .disabled(model.defects.isEmpty)
 
-            // Premium: nach Gewerk gruppierter Export mit Mail-Versand. Ohne Pro öffnet der Tap die Paywall.
-            SecondaryButton(title: "Mängelliste exportieren", systemImage: model.isPro ? "envelope" : "lock.fill") {
-                if model.isPro {
-                    showingExportOptions = true
-                } else {
-                    showingExportPaywall = true
-                }
-            }
-            .disabled(model.isPro && model.defects.isEmpty)
+        // Nach Gewerk gruppierter Export mit Mail-Versand.
+        SecondaryButton(title: "Mängelliste exportieren", systemImage: "envelope") {
+            showingExportOptions = true
+        }
+        .disabled(model.defects.isEmpty)
 
-            if !model.floorPlans.isEmpty && !model.defects.filter({ $0.pinX != nil }).isEmpty {
-                SecondaryButton(
-                    title: isExportingWithFloorPlan ? "Wird erstellt …" : "PDF mit Grundriss & Legende",
-                    systemImage: "map"
-                ) {
-                    isExportingWithFloorPlan = true
-                    Task {
-                        if let url = await exportDefectsWithFloorPlan() {
-                            exportSheet = ShareableURL(url: url)
-                        }
-                        isExportingWithFloorPlan = false
+        if !model.floorPlans.isEmpty && !model.defects.filter({ $0.pinX != nil }).isEmpty {
+            SecondaryButton(
+                title: isExportingWithFloorPlan ? "Wird erstellt …" : "PDF mit Grundriss & Legende",
+                systemImage: "map"
+            ) {
+                isExportingWithFloorPlan = true
+                Task {
+                    if let url = await exportDefectsWithFloorPlan() {
+                        exportSheet = ShareableURL(url: url)
                     }
+                    isExportingWithFloorPlan = false
                 }
-                .disabled(model.defects.isEmpty || isExportingWithFloorPlan)
+            }
+            .disabled(model.defects.isEmpty || isExportingWithFloorPlan)
+        }
+
+        SecondaryButton(title: "Grundriss", systemImage: "map") {
+            showingFloorPlan = true
+        }
+    }
+
+    /// Gratis: Hinweis auf die Grenze statt PDF-Buttons und Grundriss.
+    private var freeDefectHint: some View {
+        let reached = !model.canCreateDefect
+        return Button { model.selectedSection = .pricing } label: {
+            BaumioCard {
+                HStack {
+                    Image(systemName: reached ? "lock.fill" : "crown.fill").foregroundStyle(BaumioTheme.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(reached ? "\(BaumioAppViewModel.freeDefectLimit) Gratis-Mängel erreicht" : "\(BaumioAppViewModel.freeDefectLimit) Mängel pro Projekt gratis")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(BaumioTheme.primaryText)
+                        Text("Mit Baumio Pro: unbegrenzt Mängel, PDF-Export und Grundriss.")
+                            .font(.caption)
+                            .foregroundStyle(BaumioTheme.secondaryText)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").foregroundStyle(BaumioTheme.secondaryText)
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        ScreenScaffold(title: "Mängel-Matrix", subtitle: model.isPro ? "Fristen, Verantwortliche, Prioritäten und PDF-Export" : "Fristen, Verantwortliche und Prioritäten") {
+            if model.canCreateDefect {
+                PrimaryButton(title: "Mangel erfassen", systemImage: "plus", action: { showingEditor = true })
             }
 
-            SecondaryButton(title: "Grundriss", systemImage: "map") {
-                showingFloorPlan = true
+            if model.isPro {
+                // PDF, Export und Grundriss sind Pro. Gratis-Nutzer sehen stattdessen den Hinweis unten.
+                proActions
+            } else {
+                freeDefectHint
             }
 
             if model.defects.isEmpty {
@@ -5380,42 +5547,28 @@ struct FloorPlanView: View {
                         .font(.caption)
                         .foregroundStyle(BaumioTheme.secondaryText)
                 }
-                GeometryReader { geo in
-                    ZStack {
-                        AsyncImage(url: floorPlanURL) { phase in
-                            if let image = phase.image {
-                                image.resizable().scaledToFill()
-                                    .frame(width: geo.size.width, height: geo.size.height).clipped()
-                            } else if phase.error != nil {
-                                Rectangle().fill(BaumioTheme.surface)
-                                    .overlay(Label("Laden fehlgeschlagen", systemImage: "exclamationmark.triangle").foregroundStyle(BaumioTheme.warning))
-                            } else {
-                                Rectangle().fill(BaumioTheme.surface)
-                                    .overlay(ProgressView())
-                            }
-                        }
-                        ForEach(pinnedDefects) { defect in
-                            if let px = defect.pinX, let py = defect.pinY {
-                                PinMarker(defect: defect) {
-                                    model.handle { try await model.clearDefectPin(defect) }
-                                }
-                                .position(x: px * geo.size.width, y: py * geo.size.height)
-                            }
-                        }
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture { location in
+                ZoomableFloorPlan(
+                    url: floorPlanURL,
+                    maxHeight: horizontalSizeClass == .regular ? 640 : 480,
+                    onTap: { x, y in
                         guard let placing = placingDefect, let fp = activeFloorPlan else { return }
-                        let x = max(0, min(1, location.x / geo.size.width))
-                        let y = max(0, min(1, location.y / geo.size.height))
                         model.handle {
                             try await model.updateDefectPin(placing, x: x, y: y)
                             try await model.setDefectFloorPlan(placing, floorPlanID: fp.id)
                         }
                         placingDefect = nil
                     }
+                ) { size, zoom in
+                    ForEach(pinnedDefects) { defect in
+                        if let px = defect.pinX, let py = defect.pinY {
+                            PinMarker(defect: defect) {
+                                model.handle { try await model.clearDefectPin(defect) }
+                            }
+                            .scaleEffect(1 / zoom)
+                            .position(x: px * size.width, y: py * size.height)
+                        }
+                    }
                 }
-                .frame(height: horizontalSizeClass == .regular ? 500 : 280)
             }
         }
     }
@@ -6355,7 +6508,7 @@ struct PaywallView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         FeatureRow(title: "§35a: Bis zu 1.200 € Steuern sparen – mit einem Klick")
                         FeatureRow(title: "KfW 261 / 455 & BAFA BEG EM: Förderungen bis 28.000 € nicht verpassen")
-                        FeatureRow(title: "Baumängel-Matrix (Berliner Standard) + PDF")
+                        FeatureRow(title: "Unbegrenzt Mängel (Berliner Standard) + PDF & Grundriss")
                         FeatureRow(title: "Bauzeitenplan als PDF – für Architekten & Ämter")
                         FeatureRow(title: "Angebots-Vergleich – günstigsten Handwerker finden")
                         FeatureRow(title: "Handwerker bewerten & Übergabeprotokoll")
@@ -6549,7 +6702,7 @@ struct HelpView: View {
                     ])
 
                     helpSection("Qualität & Abnahme", entries: [
-                        ("exclamationmark.triangle", "Mängel", "Dokumentiere Baumängel mit Fotos, Gewerk, Verantwortlichem und Fristdatum. Mit dem Quick-Complete-Button schnell als 'Behoben' markieren."),
+                        ("exclamationmark.triangle", "Mängel", "Dokumentiere Baumängel mit Fotos, Gewerk, Verantwortlichem und Fristdatum. Mit dem Quick-Complete-Button schnell als 'Behoben' markieren. Gratis: 3 Mängel pro Projekt. Pro: unbegrenzt, mit PDF-Export und Grundriss."),
                         ("map", "Grundriss-Pin", "Lade einen Grundriss hoch und verorte Mängel direkt als Pin auf dem Plan. Tippe im Mängel-Bereich auf 'Grundriss', dann auf einen Mangel."),
                         ("checkmark.seal", "Übergabe & Abnahme", "Erstelle eine strukturierte Abnahme-Checkliste. Wenn alle Punkte abgehakt sind, unterschreiben beide Parteien digital – das Protokoll wird gesperrt und erhält einen Zeitstempel."),
                         ("signature", "Beidseitige Unterschrift", "Beim Finalisieren unterschreibt zuerst der Bauherr, dann der Handwerker. Danach ist das Protokoll unveränderlich."),
@@ -7334,6 +7487,25 @@ private func decimalPlainString(_ value: Decimal) -> String {
     NSDecimalNumber(decimal: value).stringValue
 }
 
+/// Zustand der Statuszeile unter dem Produktlink.
+enum LinkVorschauStatus: Equatable {
+    case leer
+    case laedt
+    case uebernommen([String])
+    case nichtsNeues
+    case keineDaten
+
+    var text: String? {
+        switch self {
+        case .leer: nil
+        case .laedt: "Produktdaten werden gelesen …"
+        case .uebernommen(let felder): "Übernommen: " + felder.joined(separator: ", ")
+        case .nichtsNeues: "Keine neuen Daten übernommen"
+        case .keineDaten: "Keine Produktdaten gefunden"
+        }
+    }
+}
+
 struct QuickAddView: View {
     @Environment(\.dismiss) private var dismiss
     let kind: QuickAddKind
@@ -7384,6 +7556,22 @@ struct QuickAddView: View {
     @State private var showingQuickAddCamera = false
     @State private var priceActualText: String = ""
     @State private var materialURL: String = ""
+    /// Produktbild aus der Linkvorschau (wird als image_url mitgespeichert).
+    @State private var materialImageURL: String = ""
+    @State private var linkStatus: LinkVorschauStatus = .leer
+    /// Bereits ausgewertete Links – jeder Link wird nur einmal automatisch gelesen.
+    @State private var ausgewerteteLinks: Set<String> = []
+    @State private var materialBereich: String = ""
+    /// Zeigt das Freitextfeld, auch solange es noch leer ist („Eigener Bereich …“ gewählt).
+    @State private var materialBereichEigen = false
+    /// Zuordnung des Materials (leer = „– keine –“).
+    @State private var materialTradeID: UUID?
+    @State private var materialPhaseID: UUID?
+    @State private var materialAreaID: UUID?
+    @State private var materialAppointmentID: UUID?
+    @State private var neuerRaumName = ""
+    @State private var neuerRaumAktiv = false
+    @State private var legtRaumAn = false
     @State private var defectPinX: Double? = nil
     @State private var defectPinY: Double? = nil
     @State private var defectFloorPlanID: UUID? = nil
@@ -7629,6 +7817,16 @@ struct QuickAddView: View {
         _appointmentStartTime = State(initialValue: appointmentStartTime)
         _appointmentEndTime = State(initialValue: appointmentEndTime)
         _materialURL = State(initialValue: initialMaterialURL)
+        if case .material(let item) = editing {
+            _materialBereich = State(initialValue: item.bereich)
+            _materialImageURL = State(initialValue: item.imageURL)
+            _materialTradeID = State(initialValue: item.tradeID)
+            _materialPhaseID = State(initialValue: item.phaseID)
+            _materialAreaID = State(initialValue: item.areaID)
+            _materialAppointmentID = State(initialValue: item.appointmentID)
+            // Der bereits gespeicherte Link wird beim Öffnen nicht erneut ausgewertet.
+            _ausgewerteteLinks = State(initialValue: [item.url])
+        }
         _priceActualText = State(initialValue: initialPriceActual)
         _appointmentDays = State(initialValue: appointmentDays)
         _costTradeID = State(initialValue: costTradeID)
@@ -7731,6 +7929,8 @@ struct QuickAddView: View {
                             .decimalOnly($amount)
                         TextField("Einheit", text: $unit)
                         TextField("Lieferant", text: $supplier)
+                        materialBereichPicker
+                        materialZuordnungPickers
                         TextField("Artikelnummer", text: $articleNumber)
                         TextField("Preis/Einheit geschätzt (€)", text: $secondary)
                             .decimalOnly($secondary)
@@ -7745,10 +7945,7 @@ struct QuickAddView: View {
                         Text("Gesamt: \(summe.betrag.euroString) (\(summe.tatsaechlich ? "tatsächlicher Preis" : "geschätzt"))")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(BaumioTheme.primaryText)
-                        TextField("Produktlink (optional)", text: $materialURL)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                        materialLinkBereich
                         Picker("Status", selection: $status) {
                             Text("Geplant").tag("geplant")
                             Text("Bestellt").tag("bestellt")
@@ -7899,7 +8096,9 @@ struct QuickAddView: View {
                         TextField("Verantwortlicher", text: $defectResponsible)
                         DatePicker("Frist", selection: $defectDeadline, displayedComponents: .date)
 
-                        if !model.floorPlans.isEmpty {
+                        // Grundriss ist Pro. Für Gratis-Nutzer bleibt die Pin-Position eines bestehenden Mangels
+                        // in den State-Werten erhalten und wird beim Speichern unverändert zurückgeschrieben.
+                        if model.isPro && !model.floorPlans.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
                                     Text("Position auf Grundriss (optional)")
@@ -7924,47 +8123,39 @@ struct QuickAddView: View {
                                     }
                                     .pickerStyle(.menu)
                                 }
-                                GeometryReader { geo in
-                                    ZStack {
-                                        if let url = quickAddFloorPlanURL {
-                                            AsyncImage(url: url) { img in
-                                                img.resizable().scaledToFill()
-                                            } placeholder: {
-                                                ProgressView()
-                                            }
-                                            .frame(width: geo.size.width, height: geo.size.height)
-                                            .clipped()
-                                        } else {
-                                            RoundedRectangle(cornerRadius: 8).fill(BaumioTheme.surface)
-                                            ProgressView()
-                                        }
-                                        if let px = defectPinX, let py = defectPinY {
-                                            Circle()
-                                                .fill(BaumioTheme.danger)
-                                                .frame(width: 18, height: 18)
-                                                .shadow(color: .black.opacity(0.4), radius: 3)
-                                                .position(x: px * geo.size.width, y: py * geo.size.height)
-                                        }
-                                        if defectPinX == nil {
-                                            Text("Antippen um Position zu markieren")
-                                                .font(.caption2)
-                                                .foregroundStyle(.white)
-                                                .padding(.horizontal, 8)
-                                                .padding(.vertical, 4)
-                                                .background(.black.opacity(0.45))
-                                                .clipShape(RoundedRectangle(cornerRadius: 4))
-                                        }
-                                    }
-                                    .contentShape(Rectangle())
-                                    .onTapGesture { location in
-                                        defectPinX = max(0, min(1, location.x / geo.size.width))
-                                        defectPinY = max(0, min(1, location.y / geo.size.height))
+                                ZoomableFloorPlan(
+                                    url: quickAddFloorPlanURL,
+                                    maxHeight: horizontalSizeClass == .regular ? 420 : 320,
+                                    onTap: { x, y in
+                                        defectPinX = x
+                                        defectPinY = y
                                         if defectFloorPlanID == nil {
                                             defectFloorPlanID = model.floorPlans.first?.id
                                         }
                                     }
+                                ) { size, zoom in
+                                    if let px = defectPinX, let py = defectPinY {
+                                        Circle()
+                                            .fill(BaumioTheme.danger)
+                                            .frame(width: 18, height: 18)
+                                            .shadow(color: .black.opacity(0.4), radius: 3)
+                                            .scaleEffect(1 / zoom)
+                                            .position(x: px * size.width, y: py * size.height)
+                                    }
                                 }
-                                .frame(height: horizontalSizeClass == .regular ? 260 : 160)
+                                .overlay(alignment: .bottom) {
+                                    if defectPinX == nil {
+                                        Text("Antippen um Position zu markieren")
+                                            .font(.caption2)
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(.black.opacity(0.45))
+                                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                                            .padding(6)
+                                            .allowsHitTesting(false)
+                                    }
+                                }
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 8)
@@ -8072,8 +8263,23 @@ struct QuickAddView: View {
                 }
             }
         }
+        .task(id: materialURL) {
+            // Debounce: wird der Link innerhalb von 0,8 s weiter geändert, bricht SwiftUI diesen Task ab.
+            guard kind == .material else { return }
+            let link = materialURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if link.isEmpty {
+                // Link geleert → Produktbild entfällt (image_url = null).
+                materialImageURL = ""
+                linkStatus = .leer
+                return
+            }
+            guard Self.istHTTPSLink(link), !ausgewerteteLinks.contains(link) else { return }
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled else { return }
+            await linkVorschauLaden(link)
+        }
         .task(id: defectFloorPlanID) {
-            guard kind == .defect else { return }
+            guard kind == .defect, model.isPro else { return }
             if defectFloorPlanID == nil { defectFloorPlanID = model.floorPlans.first?.id }
             guard let fp = model.floorPlans.first(where: { $0.id == defectFloorPlanID }) else { return }
             quickAddFloorPlanURL = try? await model.photoURL(bucket: "floor-plans", path: fp.storagePath)
@@ -8091,6 +8297,92 @@ struct QuickAddView: View {
                 }
                 quickAddPhotoItem = nil
             }
+        }
+    }
+
+    private static func istHTTPSLink(_ link: String) -> Bool {
+        link.lowercased().hasPrefix("https://")
+    }
+
+    /// Link + Vorschaubild + Statuszeile + „Übernehmen“ im Material-Formular.
+    @ViewBuilder
+    private var materialLinkBereich: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Produktlink (optional)", text: $materialURL)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            let hatLink = Self.istHTTPSLink(materialURL.trimmingCharacters(in: .whitespacesAndNewlines))
+            if !materialImageURL.isEmpty || linkStatus != .leer || hatLink {
+                HStack(alignment: .center, spacing: 10) {
+                    if let bild = URL(string: materialImageURL), !materialImageURL.isEmpty {
+                        AsyncImage(url: bild) { phase in
+                            if let image = phase.image {
+                                image.resizable().scaledToFit()
+                            } else {
+                                Color.clear
+                            }
+                        }
+                        .frame(width: 56, height: 56)
+                        .background(Color.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .accessibilityHidden(true)
+                    }
+                    if let text = linkStatus.text {
+                        Text(text)
+                            .font(.caption)
+                            .foregroundStyle(BaumioTheme.secondaryText)
+                    }
+                    Spacer(minLength: 0)
+                    if hatLink {
+                        Button("Übernehmen") {
+                            let link = materialURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                            Task { await linkVorschauLaden(link) }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(linkStatus == .laedt)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Liest die Produktdaten und füllt NUR leere Felder; Nutzereingaben werden nie überschrieben.
+    private func linkVorschauLaden(_ link: String) async {
+        linkStatus = .laedt
+        let vorschau = await model.linkVorschau(url: link)
+        // Link wurde inzwischen geändert oder geleert → Ergebnis verwerfen.
+        guard materialURL.trimmingCharacters(in: .whitespacesAndNewlines) == link else { return }
+        ausgewerteteLinks.insert(link)
+        guard let vorschau else {
+            linkStatus = .keineDaten
+            return
+        }
+
+        var uebernommen: [String] = []
+        func leer(_ s: String) -> Bool { s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if let name = vorschau.name, leer(title) { title = name; uebernommen.append("Name") }
+        if let preis = vorschau.preis, preis > 0, leer(secondary),
+           let dezimal = Decimal(string: String(preis)) {
+            secondary = decimalPlainString(dezimal)
+            uebernommen.append("Preis")
+        }
+        if let nummer = vorschau.artikelnummer, leer(articleNumber) { articleNumber = nummer; uebernommen.append("Artikelnummer") }
+        if let lieferant = vorschau.lieferant, leer(supplier) { supplier = lieferant; uebernommen.append("Lieferant") }
+        if let bild = vorschau.bildURL {
+            materialImageURL = bild
+            uebernommen.append("Bild")
+        }
+
+        let hatDaten = vorschau.name != nil || vorschau.preis != nil || vorschau.artikelnummer != nil
+            || vorschau.lieferant != nil || vorschau.bildURL != nil
+        linkStatus = !uebernommen.isEmpty ? .uebernommen(uebernommen) : (hatDaten ? .nichtsNeues : .keineDaten)
+
+        // Bereinigter Link (ohne Tracking-Parameter) ersetzt die Eingabe; auch ihn nicht erneut auswerten.
+        if vorschau.link != link, Self.istHTTPSLink(vorschau.link) {
+            ausgewerteteLinks.insert(vorschau.link)
+            materialURL = vorschau.link
         }
     }
 
@@ -8131,7 +8423,7 @@ struct QuickAddView: View {
         case .material:
             // Bestell- und Lieferdatum nur für tatsächlich bestelltes Material setzen.
             let isOrdered = status != "geplant"
-            try await model.createMaterial(name: title, quantity: decimal(amount, fallback: 1), unit: unit, supplier: supplier, articleNumber: articleNumber, price: decimal(secondary), priceActual: optionalDecimal(priceActualText), status: status, orderDate: isOrdered ? date : nil, deliveryDate: isOrdered ? endDate : nil, notes: notes, fundingItemID: fundingItemID, url: materialURL)
+            try await model.createMaterial(name: title, quantity: decimal(amount, fallback: 1), unit: unit, supplier: supplier, articleNumber: articleNumber, price: decimal(secondary), priceActual: optionalDecimal(priceActualText), status: status, orderDate: isOrdered ? date : nil, deliveryDate: isOrdered ? endDate : nil, notes: notes, fundingItemID: fundingItemID, url: materialURL, bereich: materialBereich, imageURL: materialImageURL, tradeID: materialTradeID, phaseID: materialPhaseID, areaID: materialAreaID, appointmentID: materialAppointmentID)
         case .cost:
             let createdCost = try await model.createCost(
                 title: title, amount: decimal(amount), category: category,
@@ -8181,7 +8473,7 @@ struct QuickAddView: View {
         case .task(let item):
             try await model.updateTask(item, title: title, priority: status == "geplant" ? "normal" : status, dueDate: date)
         case .material(let item):
-            try await model.updateMaterial(item, name: title, quantity: decimal(amount, fallback: 1), unit: unit, supplier: supplier, articleNumber: articleNumber, priceEstimated: optionalDecimal(secondary), priceActual: optionalDecimal(priceActualText), status: status, notes: notes, fundingItemID: fundingItemID, url: materialURL)
+            try await model.updateMaterial(item, name: title, quantity: decimal(amount, fallback: 1), unit: unit, supplier: supplier, articleNumber: articleNumber, priceEstimated: optionalDecimal(secondary), priceActual: optionalDecimal(priceActualText), status: status, notes: notes, fundingItemID: fundingItemID, url: materialURL, bereich: materialBereich, imageURL: materialImageURL, tradeID: materialTradeID, phaseID: materialPhaseID, areaID: materialAreaID, appointmentID: materialAppointmentID)
         case .cost(let item):
             try await model.updateCost(
                 item, title: title, amount: decimal(amount), category: category,
@@ -8224,6 +8516,112 @@ struct QuickAddView: View {
     private func optionalDecimal(_ value: String) -> Decimal? {
         let t = value.trimmingCharacters(in: .whitespaces)
         return t.isEmpty ? nil : Decimal(string: t.replacingOccurrences(of: ",", with: "."))
+    }
+
+    /// Bereich wählen (Vorschläge) oder frei eintippen.
+    @ViewBuilder
+    private var materialBereichPicker: some View {
+        let eigenTag = "__eigen"
+        let vorschlaege = MaterialSortierung.vorschlaege
+        let istEigen = materialBereichEigen || (!materialBereich.isEmpty && !vorschlaege.contains(materialBereich))
+        Picker("Bereich", selection: Binding(
+            get: { istEigen ? eigenTag : materialBereich },
+            set: { neu in
+                if neu == eigenTag {
+                    materialBereichEigen = true
+                } else {
+                    materialBereichEigen = false
+                    materialBereich = neu
+                }
+            }
+        )) {
+            Text(MaterialSortierung.ohneBereich).tag("")
+            ForEach(vorschlaege, id: \.self) { Text($0).tag($0) }
+            Text("Eigener Bereich …").tag(eigenTag)
+        }
+        if istEigen {
+            TextField("Bereich (z. B. Terrasse)", text: $materialBereich)
+        }
+    }
+
+    /// Gewerk, Bauphase/Etappe, Raum/Bereich und Arbeitsschritt zuordnen.
+    @ViewBuilder
+    private var materialZuordnungPickers: some View {
+        let neuerRaumTag = UUID(uuidString: "00000000-0000-0000-0000-00000000A12E")
+        Picker("Gewerk", selection: $materialTradeID) {
+            Text("– keine –").tag(UUID?.none)
+            ForEach(model.trades) { trade in
+                Text(trade.company.isEmpty ? trade.name : trade.company).tag(UUID?.some(trade.id))
+            }
+        }
+        Picker("Bauphase / Etappe", selection: $materialPhaseID) {
+            Text("– keine –").tag(UUID?.none)
+            ForEach(model.constructionPhases) { phase in
+                Text(phase.name).tag(UUID?.some(phase.id))
+            }
+        }
+        Picker("Raum / Bereich", selection: Binding<UUID?>(
+            get: { neuerRaumAktiv ? neuerRaumTag : materialAreaID },
+            set: { neu in
+                if neu == neuerRaumTag {
+                    neuerRaumAktiv = true
+                } else {
+                    neuerRaumAktiv = false
+                    materialAreaID = neu
+                }
+            }
+        )) {
+            Text("– keine –").tag(UUID?.none)
+            ForEach(model.areas) { area in
+                Text(area.floor.isEmpty ? area.name : "\(area.name) (\(area.floor))").tag(UUID?.some(area.id))
+            }
+            Text("＋ Neuer Raum …").tag(neuerRaumTag)
+        }
+        if neuerRaumAktiv {
+            HStack {
+                TextField("Name des neuen Raums", text: $neuerRaumName)
+                    .submitLabel(.done)
+                Button(legtRaumAn ? "Wird angelegt …" : "Anlegen") {
+                    legeRaumAn()
+                }
+                .disabled(legtRaumAn || neuerRaumName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        Picker("Arbeitsschritt", selection: Binding<UUID?>(
+            get: { materialAppointmentID },
+            set: { neu in
+                materialAppointmentID = neu
+                // Gewerk und Bauphase vom Termin übernehmen, solange sie noch leer sind.
+                guard let neu, let termin = model.schedule.first(where: { $0.id == neu }) else { return }
+                if materialTradeID == nil { materialTradeID = termin.tradeID }
+                if materialPhaseID == nil { materialPhaseID = termin.phaseID }
+            }
+        )) {
+            Text("– keine –").tag(UUID?.none)
+            ForEach(model.schedule) { termin in
+                Text("\(termin.title) · \(Self.terminTag.string(from: termin.date))").tag(UUID?.some(termin.id))
+            }
+        }
+    }
+
+    private static let terminTag: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        f.dateFormat = "dd.MM."
+        return f
+    }()
+
+    /// Legt den Raum an (ohne Duplikat) und wählt ihn aus.
+    private func legeRaumAn() {
+        let name = neuerRaumName
+        legtRaumAn = true
+        model.handle {
+            defer { legtRaumAn = false }
+            let area = try await model.findOrCreateArea(name: name)
+            materialAreaID = area.id
+            neuerRaumAktiv = false
+            neuerRaumName = ""
+        }
     }
 
     /// Live-Summe im Material-Editor: Menge × (tatsächlicher, sonst geschätzter Einzelpreis).

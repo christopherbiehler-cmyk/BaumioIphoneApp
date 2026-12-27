@@ -43,6 +43,8 @@ struct ProjectDetails: Sendable {
     let schedule: [ScheduleItem]
     let tasks: [TaskItem]
     let materials: [MaterialItem]
+    let phases: [ConstructionPhase]
+    let areas: [ProjectArea]
     let costs: [CostItem]
     let offers: [OfferItem]
     let defects: [DefectItem]
@@ -399,6 +401,17 @@ struct NewSupabaseCost: Encodable, Sendable {
     }
 }
 
+/// Antwort der Edge Function `link-preview` (alle Felder außer `link` können fehlen).
+nonisolated struct LinkVorschau: Equatable, Sendable {
+    var bildURL: String?
+    var name: String?
+    var preis: Double?
+    var artikelnummer: String?
+    var lieferant: String?
+    /// Bereinigter Link ohne Tracking-Parameter.
+    var link: String
+}
+
 nonisolated struct NewSupabaseMaterial: Encodable, Sendable {
     let projectID: UUID
     let name: String
@@ -413,10 +426,26 @@ nonisolated struct NewSupabaseMaterial: Encodable, Sendable {
     let orderDate: String?
     let deliveryDate: String?
     let notes: String?
-    let url: String?
+    let link: String?
+    /// Ältere Android-Versionen lesen „url“ – daher immer gleich zu `link` setzen.
+    var url: String? = nil
+    /// Produktbild-URL; nil wird nicht gesendet.
+    var imageURL: String? = nil
+    /// Nur gesetzt, wenn ausgefüllt (nil wird nicht gesendet).
+    var bereich: String? = nil
+    var sortOrder: Int? = nil
+    /// Zuordnung; nil wird nicht gesendet.
+    var tradeID: UUID? = nil
+    var phaseID: UUID? = nil
+    var areaID: UUID? = nil
+    var appointmentID: UUID? = nil
 
     enum CodingKeys: String, CodingKey {
         case projectID = "project_id"
+        case tradeID = "trade_id"
+        case phaseID = "phase_id"
+        case areaID = "area_id"
+        case appointmentID = "appointment_id"
         case name
         case quantity
         case unit
@@ -428,7 +457,11 @@ nonisolated struct NewSupabaseMaterial: Encodable, Sendable {
         case orderDate = "order_date"
         case deliveryDate = "delivery_date"
         case notes
+        case link
         case url
+        case imageURL = "image_url"
+        case bereich
+        case sortOrder = "sort_order"
     }
 }
 
@@ -553,10 +586,19 @@ nonisolated struct UpdateSupabaseMaterial: Encodable, Sendable {
     let priceActual: Decimal?
     let status: String
     let notes: String?
-    let url: String?
+    let link: String?
     /// Nur gesetzt, wenn das Datum beim Statuswechsel noch leer war (nil wird nicht gesendet).
     var orderDate: String? = nil
     var deliveryDateActual: String? = nil
+    /// Wird immer gesendet (leer = `null`), damit sich ein Bereich auch wieder entfernen lässt.
+    var bereich: String? = nil
+    /// Produktbild; wird immer gesendet (nil = `null`), damit es sich mit dem Link zusammen entfernen lässt.
+    var imageURL: String? = nil
+    /// Zuordnung; wird immer gesendet (nil = `null`), damit sie sich wieder entfernen lässt.
+    var tradeID: UUID? = nil
+    var phaseID: UUID? = nil
+    var areaID: UUID? = nil
+    var appointmentID: UUID? = nil
 
     enum CodingKeys: String, CodingKey {
         case name
@@ -568,9 +610,16 @@ nonisolated struct UpdateSupabaseMaterial: Encodable, Sendable {
         case priceActual = "price_actual"
         case status
         case notes
+        case link
         case url
+        case imageURL = "image_url"
         case orderDate = "order_date"
         case deliveryDateActual = "delivery_date_actual"
+        case bereich
+        case tradeID = "trade_id"
+        case phaseID = "phase_id"
+        case areaID = "area_id"
+        case appointmentID = "appointment_id"
     }
 
     /// Beide Preisfelder werden immer gesendet – leer = `null`, damit sich ein Preis auch wieder löschen lässt.
@@ -585,9 +634,26 @@ nonisolated struct UpdateSupabaseMaterial: Encodable, Sendable {
         try c.encode(priceActual, forKey: .priceActual)
         try c.encode(status, forKey: .status)
         try c.encode(notes, forKey: .notes)
-        try c.encode(url, forKey: .url)
+        try c.encode(link, forKey: .link)
+        // Ältere Android-Versionen lesen „url“: beide Spalten gleich halten.
+        try c.encode(link, forKey: .url)
+        try c.encode(imageURL, forKey: .imageURL)
         try c.encodeIfPresent(orderDate, forKey: .orderDate)
         try c.encodeIfPresent(deliveryDateActual, forKey: .deliveryDateActual)
+        try c.encode(bereich, forKey: .bereich)
+        try c.encode(tradeID, forKey: .tradeID)
+        try c.encode(phaseID, forKey: .phaseID)
+        try c.encode(areaID, forKey: .areaID)
+        try c.encode(appointmentID, forKey: .appointmentID)
+    }
+}
+
+/// Manuelle Reihenfolge eines Materialpostens (Drag & Drop in der Materialliste).
+nonisolated struct UpdateSupabaseMaterialSortOrder: Encodable, Sendable {
+    let sortOrder: Int
+
+    enum CodingKeys: String, CodingKey {
+        case sortOrder = "sort_order"
     }
 }
 
@@ -748,9 +814,11 @@ struct SupabaseAppointmentRow: Decodable, Sendable {
     let timeEnd: String?
     let tradeID: UUID?
     let location: String?
+    let phaseID: UUID?
 
     enum CodingKeys: String, CodingKey {
         case id, title, date, status, notes
+        case phaseID = "phase_id"
         case durationDays = "duration_days"
         case blockedBy = "blocked_by"
         case timeStart = "time_start"
@@ -791,7 +859,7 @@ struct SupabaseAppointmentRow: Decodable, Sendable {
             start = Self.parseHm(timeStart)
             end = Self.parseHm(timeEnd)
         }
-        return ScheduleItem(id: id, title: title, date: BaumioDateFormatter.shared.date(from: date) ?? Date(), durationDays: duration, status: WorkStatus(appointmentValue: status), trade: "", notes: decoded.userNotes, dependsOn: depends, startTime: start, endTime: end, location: location ?? "", tradeID: tradeID)
+        return ScheduleItem(id: id, title: title, date: BaumioDateFormatter.shared.date(from: date) ?? Date(), durationDays: duration, status: WorkStatus(appointmentValue: status), trade: "", notes: decoded.userNotes, dependsOn: depends, startTime: start, endTime: end, location: location ?? "", tradeID: tradeID, phaseID: phaseID)
     }
 }
 
@@ -815,6 +883,39 @@ struct SupabaseTodoRow: Decodable, Sendable {
     }
 }
 
+nonisolated struct SupabasePhaseRow: Decodable, Sendable {
+    let id: UUID
+    let name: String
+    let color: String?
+    let sortOrder: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, color
+        case sortOrder = "sort_order"
+    }
+
+    var appPhase: ConstructionPhase { ConstructionPhase(id: id, name: name, color: color ?? "", sortOrder: sortOrder ?? 0) }
+}
+
+nonisolated struct SupabaseAreaRow: Decodable, Sendable {
+    let id: UUID
+    let name: String
+    let floor: String?
+
+    var appArea: ProjectArea { ProjectArea(id: id, name: name, floor: floor ?? "") }
+}
+
+/// Neuer Raum/Bereich (areas); RLS erlaubt dem Projektbesitzer INSERT.
+nonisolated struct NewSupabaseArea: Encodable, Sendable {
+    let projectID: UUID
+    let name: String
+
+    enum CodingKeys: String, CodingKey {
+        case projectID = "project_id"
+        case name
+    }
+}
+
 nonisolated struct SupabaseMaterialRow: Decodable, Sendable {
     let id: UUID
     let name: String
@@ -826,9 +927,18 @@ nonisolated struct SupabaseMaterialRow: Decodable, Sendable {
     let priceActual: Decimal?
     let status: String?
     let notes: String?
+    let link: String?
+    /// Ältere Android-Versionen schrieben den Produktlink in „url“.
     let url: String?
+    let imageURL: String?
     let orderDate: String?
     let deliveryDateActual: String?
+    let bereich: String?
+    let sortOrder: Int?
+    let tradeID: UUID?
+    let phaseID: UUID?
+    let areaID: UUID?
+    let appointmentID: UUID?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -841,9 +951,17 @@ nonisolated struct SupabaseMaterialRow: Decodable, Sendable {
         case priceActual = "price_actual"
         case status
         case notes
+        case link
         case url
+        case imageURL = "image_url"
         case orderDate = "order_date"
         case deliveryDateActual = "delivery_date_actual"
+        case bereich
+        case sortOrder = "sort_order"
+        case tradeID = "trade_id"
+        case phaseID = "phase_id"
+        case areaID = "area_id"
+        case appointmentID = "appointment_id"
     }
 
     init(from decoder: Decoder) throws {
@@ -858,15 +976,28 @@ nonisolated struct SupabaseMaterialRow: Decodable, Sendable {
         priceActual = try c.decodeIfPresent(Decimal.self, forKey: .priceActual)
         status = try c.decodeIfPresent(String.self, forKey: .status)
         notes = try c.decodeIfPresent(String.self, forKey: .notes)
+        link = try c.decodeIfPresent(String.self, forKey: .link)
         url = try c.decodeIfPresent(String.self, forKey: .url)
+        imageURL = try c.decodeIfPresent(String.self, forKey: .imageURL)
         orderDate = try c.decodeIfPresent(String.self, forKey: .orderDate)
         deliveryDateActual = try c.decodeIfPresent(String.self, forKey: .deliveryDateActual)
+        bereich = try c.decodeIfPresent(String.self, forKey: .bereich)
+        sortOrder = try c.decodeIfPresent(Int.self, forKey: .sortOrder)
+        tradeID = try c.decodeIfPresent(UUID.self, forKey: .tradeID)
+        phaseID = try c.decodeIfPresent(UUID.self, forKey: .phaseID)
+        areaID = try c.decodeIfPresent(UUID.self, forKey: .areaID)
+        appointmentID = try c.decodeIfPresent(UUID.self, forKey: .appointmentID)
     }
 
     @MainActor var appMaterial: MaterialItem {
         let (fundingID, cleanNotes) = FundingLinkCoder.decode(notes)
         // Beide Preise bleiben getrennt; `MaterialItem.price` nimmt wie die Website den tatsächlichen vor dem geschätzten.
-        return MaterialItem(id: id, name: name, quantity: quantity ?? 0, unit: unit ?? "Stück", supplier: supplier ?? "", articleNumber: articleNumber ?? "", priceEstimated: priceEstimated, priceActual: priceActual, deliveryStatus: status?.displayStatus ?? "Geplant", trade: "", notes: cleanNotes, fundingItemID: fundingID, url: url ?? "", orderDate: orderDate.map { String($0.prefix(10)) }, deliveryDateActual: deliveryDateActual.map { String($0.prefix(10)) })
+        return MaterialItem(id: id, name: name, quantity: quantity ?? 0, unit: unit ?? "Stück", supplier: supplier ?? "", articleNumber: articleNumber ?? "", priceEstimated: priceEstimated, priceActual: priceActual, deliveryStatus: status?.displayStatus ?? "Geplant", trade: "", notes: cleanNotes, fundingItemID: fundingID, url: Self.nichtLeer(link) ?? Self.nichtLeer(url) ?? "", orderDate: orderDate.map { String($0.prefix(10)) }, deliveryDateActual: deliveryDateActual.map { String($0.prefix(10)) }, bereich: MaterialSortierung.normalisiert(bereich ?? ""), sortOrder: sortOrder ?? 0, imageURL: Self.nichtLeer(imageURL) ?? "", tradeID: tradeID, phaseID: phaseID, areaID: areaID, appointmentID: appointmentID)
+    }
+
+    private static func nichtLeer(_ s: String?) -> String? {
+        let t = s?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (t?.isEmpty ?? true) ? nil : t
     }
 }
 
@@ -2054,9 +2185,11 @@ struct SupabaseService: Sendable {
 
     func fetchProjectDetails(projectID: UUID, accessToken: String) async throws -> ProjectDetails {
         async let trades: [SupabaseTradeRow] = fetchRows("trades", projectID: projectID, accessToken: accessToken, select: "id,name,company,trade_type,status,notes,budget,progress")
-        async let appointments: [SupabaseAppointmentRow] = fetchRows("appointments", projectID: projectID, accessToken: accessToken, select: "id,title,date,status,notes,duration_days,blocked_by,time_start,time_end,trade_id,location")
+        async let appointments: [SupabaseAppointmentRow] = fetchRows("appointments", projectID: projectID, accessToken: accessToken, select: "id,title,date,status,notes,duration_days,blocked_by,time_start,time_end,trade_id,location,phase_id")
         async let todos: [SupabaseTodoRow] = fetchRows("project_todos", projectID: projectID, accessToken: accessToken, select: "id,title,priority,due_date,done")
-        async let materials: [SupabaseMaterialRow] = fetchRows("materials", projectID: projectID, accessToken: accessToken, select: "id,name,quantity,unit,supplier,article_number,price_estimated,price_actual,status,notes,url,order_date,delivery_date_actual")
+        async let materials: [SupabaseMaterialRow] = fetchRows("materials", projectID: projectID, accessToken: accessToken, select: "id,name,quantity,unit,supplier,article_number,price_estimated,price_actual,status,notes,link,url,image_url,order_date,delivery_date_actual,sort_order,bereich,trade_id,phase_id,area_id,appointment_id")
+        async let phaseRows: [SupabasePhaseRow] = fetchRows("construction_phases", projectID: projectID, accessToken: accessToken, select: "id,name,color,sort_order")
+        async let areaRows: [SupabaseAreaRow] = fetchRows("areas", projectID: projectID, accessToken: accessToken, select: "id,name,floor")
         async let costs: [SupabaseCostRow] = fetchRows("costs", projectID: projectID, accessToken: accessToken, select: "id,description,category,amount,planned_amount,status,invoice_number,notes,invoice_date,due_date,labor_amount,machine_amount,travel_amount,warranty_end,payment_date,supplier")
         async let quotes: [SupabaseQuoteRow] = fetchRows("quotes", projectID: projectID, accessToken: accessToken, select: "id,title,company,amount,valid_until,notes,is_selected,scope,quote_status")
         async let defects: [SupabaseDefectRow] = fetchRows("defects", projectID: projectID, accessToken: accessToken, select: "id,description,status,severity,importance,floor_plan_id,created_at")
@@ -2077,12 +2210,16 @@ struct SupabaseService: Sendable {
         let ratingRows = (try? await ratings) ?? []
         let floorPlanRows = (try? await floorPlans) ?? []
         let abnahmenData = (try? await abnahmenRows) ?? []
+        let phaseData = (try? await phaseRows) ?? []
+        let areaData = (try? await areaRows) ?? []
 
         return try await ProjectDetails(
             trades: tradeRows.map(\.appTrade).sorted { ($0.company.isEmpty ? $0.name : $0.company).localizedCaseInsensitiveCompare($1.company.isEmpty ? $1.name : $1.company) == .orderedAscending },
             schedule: appointments.map(\.appScheduleItem).sorted { $0.date < $1.date },
             tasks: todos.map(\.appTask),
-            materials: materials.map(\.appMaterial).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending },
+            materials: materials.map(\.appMaterial).sorted { $0.sortOrder != $1.sortOrder ? $0.sortOrder < $1.sortOrder : $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending },
+            phases: phaseData.map(\.appPhase).sorted { $0.sortOrder < $1.sortOrder },
+            areas: areaData.map(\.appArea).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending },
             costs: costs.map(\.appCost),
             offers: quotes.map(\.appOffer).sorted { $0.provider.localizedCaseInsensitiveCompare($1.provider) == .orderedAscending },
             defects: defects.map(\.appDefect),
@@ -2488,6 +2625,38 @@ struct PlanImportErgebnis: Equatable {
 }
 
 extension SupabaseService {
+    /// Edge Function `link-preview`: liest Name, Preis, Artikelnummer, Lieferant und Bild einer Produktseite.
+    /// Schreibt nichts in die Datenbank. Antwortzeit bis ca. 20 s.
+    func linkVorschau(url: String, accessToken: String) async throws -> LinkVorschau {
+        guard let config, config.isConfigured else { throw SupabaseError.notConfigured }
+        var request = URLRequest(url: try endpoint(path: "functions/v1/link-preview"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        request.setValue(config.anonKey, forHTTPHeaderField: "apikey")
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["url": url])
+
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401 { throw SupabaseError.unauthorized }
+        guard status == 200, let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw SupabaseError.requestFailed("Produktdaten konnten nicht gelesen werden.")
+        }
+        func text(_ key: String) -> String? {
+            let t = (json[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (t?.isEmpty ?? true) ? nil : t
+        }
+        return LinkVorschau(
+            bildURL: text("bild_url"),
+            name: text("name"),
+            preis: (json["preis"] as? NSNumber)?.doubleValue,
+            artikelnummer: text("artikelnummer"),
+            lieferant: text("lieferant"),
+            link: text("link") ?? url
+        )
+    }
+
     /// Edge Function `plan-import` (KI wertet den Text aus). Schreibt nichts in die Datenbank.
     /// Der Plantext wird weder geloggt noch gespeichert.
     func planAuswerten(text: String, bestehendeGewerke: [String], bestand: PlanBestand, accessToken: String) async throws -> ImportPlan {

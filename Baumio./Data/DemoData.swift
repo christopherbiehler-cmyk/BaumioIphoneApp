@@ -25,7 +25,8 @@ enum DemoData {
                 PricingFeature(title: "Termine & Zeitstrahl", isIncluded: true),
                 PricingFeature(title: "Bautagebuch & Materialliste", isIncluded: true),
                 PricingFeature(title: "Dokumente hochladen", isIncluded: true),
-                PricingFeature(title: "Mängel-Matrix", isIncluded: false),
+                PricingFeature(title: "3 Mängel pro Projekt", isIncluded: true),
+                PricingFeature(title: "Mängel-PDF & Grundriss", isIncluded: false),
                 PricingFeature(title: "KfW Fördertracker", isIncluded: false),
                 PricingFeature(title: "§35a EStG Export", isIncluded: false)
             ],
@@ -40,7 +41,7 @@ enum DemoData {
             features: [
                 PricingFeature(title: "§35a: Bis zu 1.200 € Steuern sparen (PDF-Export)", isIncluded: true),
                 PricingFeature(title: "KfW 261 / 455 & BAFA BEG EM: Förderungen bis 28.000 € nicht verpassen", isIncluded: true),
-                PricingFeature(title: "Baumängel-Matrix (Berliner Standard) + PDF", isIncluded: true),
+                PricingFeature(title: "Unbegrenzt Mängel (Berliner Standard) + PDF & Grundriss", isIncluded: true),
                 PricingFeature(title: "Bauzeitenplan als PDF für Behörden & Architekten", isIncluded: true),
                 PricingFeature(title: "Angebots-Vergleich – günstigsten Handwerker finden", isIncluded: true),
                 PricingFeature(title: "Handwerker bewerten & Übergabeprotokoll", isIncluded: true),

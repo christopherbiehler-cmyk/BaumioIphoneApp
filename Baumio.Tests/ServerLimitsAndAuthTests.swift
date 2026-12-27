@@ -39,6 +39,35 @@ final class ServerLimitsAndAuthTests: XCTestCase {
         XCTAssertNil(PlanLimit.text(from: SupabaseError.unauthorized))
     }
 
+    func testPlanLimitParsesDefects() {
+        let result = PlanLimit.parse(message: "plan_limit:defects", hint: "3 Mängel pro Projekt.")
+        XCTAssertEqual(result?.table, "defects")
+        XCTAssertEqual(result?.text, "3 Mängel pro Projekt.")
+    }
+
+    // MARK: - Gratis-Grenze Mängel
+
+    @MainActor
+    func testGratisDarfDreiMaengelAnlegenDenViertenNicht() {
+        let model = BaumioAppViewModel()
+        model.profilePlan = "free"
+        guard !model.isPro else { return } // lokales StoreKit-Abo würde Pro erzwingen
+        let defect = DefectItem(title: "Riss", description: "", trade: "", responsible: "", deadline: Date(), status: "behoben", priority: .high, severity: "deutlich")
+        model.defects = []
+        XCTAssertEqual(BaumioAppViewModel.freeDefectLimit, 3)
+        for _ in 0..<3 {
+            XCTAssertTrue(model.canCreateDefect)
+            model.defects.append(defect) // auch behobene Mängel zählen
+        }
+        XCTAssertFalse(model.canCreateDefect)
+        model.profilePlan = "pro"
+        XCTAssertTrue(model.canCreateDefect)
+    }
+
+    func testMaengelSindNichtMehrKomplettPro() {
+        XCTAssertFalse(BaumioSection.defects.requiresPro)
+    }
+
     // MARK: - Testscans, Adresse, Heute
 
     func testRemainingScansFormats() {

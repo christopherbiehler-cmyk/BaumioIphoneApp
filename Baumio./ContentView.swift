@@ -239,6 +239,7 @@ private struct iPhoneRootView: View {
     /// Das Kostenlimit im Free-Tarif bleibt wie in der Kostenansicht bestehen.
     private func destination(for tile: CreateTile) -> CreateDestination {
         if tile == .cost && !model.canCreateCost { return .pricing }
+        if tile == .defect && !model.canCreateDefect { return .pricing }
         return .form(tile.kind)
     }
 
@@ -335,7 +336,7 @@ private struct CreateSheetView: View {
                                         .foregroundStyle(BaumioTheme.accent)
                                         .frame(width: 52, height: 52)
                                         .background(Circle().fill(BaumioTheme.accent.opacity(0.14)))
-                                    if tile == .cost && !model.canCreateCost {
+                                    if (tile == .cost && !model.canCreateCost) || (tile == .defect && !model.canCreateDefect) {
                                         Image(systemName: "lock.fill")
                                             .font(.caption2)
                                             .foregroundStyle(BaumioTheme.secondaryText)

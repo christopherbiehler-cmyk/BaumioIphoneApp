@@ -43,7 +43,7 @@ final class MaterialPreisTests: XCTestCase {
 
     func testUpdatePayloadEnthaeltBeidePreise() throws {
         let d = try json(UpdateSupabaseMaterial(name: "A", quantity: 2, unit: "Stück", supplier: nil, articleNumber: nil,
-                                                priceEstimated: 30, priceActual: 25, status: "geplant", notes: nil, url: nil))
+                                                priceEstimated: 30, priceActual: 25, status: "geplant", notes: nil, link: nil))
         XCTAssertEqual((d["price_estimated"] as? NSNumber)?.doubleValue, 30)
         XCTAssertEqual((d["price_actual"] as? NSNumber)?.doubleValue, 25)
         XCTAssertNil(d["order_date"])
@@ -52,7 +52,7 @@ final class MaterialPreisTests: XCTestCase {
 
     func testUpdatePayloadLeerIstNull() throws {
         let d = try json(UpdateSupabaseMaterial(name: "A", quantity: 2, unit: "Stück", supplier: nil, articleNumber: nil,
-                                                priceEstimated: nil, priceActual: nil, status: "geplant", notes: nil, url: nil))
+                                                priceEstimated: nil, priceActual: nil, status: "geplant", notes: nil, link: nil))
         XCTAssertTrue(d["price_estimated"] is NSNull)
         XCTAssertTrue(d["price_actual"] is NSNull)
     }
@@ -60,7 +60,7 @@ final class MaterialPreisTests: XCTestCase {
     func testNeuAnlageSendetIstPreisNurWennGesetzt() throws {
         func payload(_ ist: Decimal?) throws -> [String: Any] {
             let n = NewSupabaseMaterial(projectID: UUID(), name: "A", quantity: 1, unit: "Stück", supplier: nil, articleNumber: nil,
-                                        priceEstimated: 10, priceActual: ist, status: "geplant", orderDate: nil, deliveryDate: nil, notes: nil, url: nil)
+                                        priceEstimated: 10, priceActual: ist, status: "geplant", orderDate: nil, deliveryDate: nil, notes: nil, link: nil)
             return try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(n)) as? [String: Any])
         }
         XCTAssertNil(try payload(nil)["price_actual"])

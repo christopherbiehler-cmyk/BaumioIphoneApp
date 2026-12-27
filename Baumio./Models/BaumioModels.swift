@@ -86,7 +86,8 @@ enum BaumioSection: String, CaseIterable, Identifiable {
     /// Bereiche, die nur im Pro-Abo verfügbar sind (entsprechend der Preisliste).
     var requiresPro: Bool {
         switch self {
-        case .defects, .funding, .taxes, .reviews, .offers, .timeTracking, .handover: true
+        // Mängel sind bis zu `freeDefectLimit` pro Projekt gratis; PDF und Grundriss sind Pro (siehe DefectsView).
+        case .funding, .taxes, .reviews, .offers, .timeTracking, .handover: true
         default: false
         }
     }
@@ -167,6 +168,23 @@ struct ScheduleItem: Identifiable, Hashable {
     /// Ort des Termins (`appointments.location`), Format „Straße Nr, PLZ Ort“.
     var location: String = ""
     var tradeID: UUID? = nil
+    /// Bauphase/Etappe (appointments.phase_id).
+    var phaseID: UUID? = nil
+}
+
+/// Bauphase/Etappe eines Projekts (construction_phases).
+struct ConstructionPhase: Identifiable, Hashable, Sendable {
+    var id: UUID
+    var name: String
+    var color: String = ""
+    var sortOrder: Int = 0
+}
+
+/// Raum/Bereich eines Projekts (areas).
+struct ProjectArea: Identifiable, Hashable, Sendable {
+    var id: UUID
+    var name: String
+    var floor: String = ""
 }
 
 struct DiaryEntry: Identifiable, Hashable {
@@ -209,6 +227,17 @@ struct MaterialItem: Identifiable, Hashable {
     var orderDate: String? = nil
     /// Tatsächliches Lieferdatum (YYYY-MM-DD), falls gesetzt.
     var deliveryDateActual: String? = nil
+    /// Bereich/Gewerk-Gruppe (z. B. „Dach“, „Bad“); leer = „Ohne Bereich“ (materials.bereich).
+    var bereich: String = ""
+    /// Manuelle Reihenfolge (materials.sort_order).
+    var sortOrder: Int = 0
+    /// Produktbild (materials.image_url) – nur verlinkt, nicht hochgeladen; leer = kein Bild.
+    var imageURL: String = ""
+    /// Zuordnung zu Gewerk, Bauphase, Raum und Arbeitsschritt (materials.trade_id/phase_id/area_id/appointment_id).
+    var tradeID: UUID? = nil
+    var phaseID: UUID? = nil
+    var areaID: UUID? = nil
+    var appointmentID: UUID? = nil
 
     /// Einzelpreis für alle Summen: tatsächlicher Preis, sonst geschätzter, sonst 0.
     var price: Decimal { priceActual ?? priceEstimated ?? 0 }

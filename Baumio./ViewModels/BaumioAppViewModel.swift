@@ -33,10 +33,11 @@ final class BaumioAppViewModel {
     let store = StoreManager()
     var allTeamMembers: [ProjectMember] = []
 
-    /// Im kostenlosen Plan: 1 Projekt, 5 Gewerke, 10 Kostenpositionen.
+    /// Im kostenlosen Plan: 1 Projekt, 5 Gewerke, 10 Kostenpositionen, 3 Mängel pro Projekt.
     static let freeProjectLimit = 1
     static let freeTradeLimit = 5
     static let freeCostLimit = 10
+    static let freeDefectLimit = 3
 
     var projects: [Project]
     var trades: [Trade]
@@ -53,6 +54,9 @@ final class BaumioAppViewModel {
     var timeLogs: [TimeLogItem] = []
     var handoverItems: [HandoverItem] = []
     var floorPlans: [FloorPlan] = []
+    /// Bauphasen/Etappen und Räume/Bereiche des Projekts (Zuordnung von Material).
+    var constructionPhases: [ConstructionPhase] = []
+    var areas: [ProjectArea] = []
     /// Sichtbare Bauplan-Richtwerte (nur geprüfte, aktive Regeln).
     var bauplanRegeln: [Richtwert] = []
     private var bauplanRegelnLoaded = false
@@ -137,6 +141,11 @@ final class BaumioAppViewModel {
 
     var canCreateCost: Bool {
         isPro || costs.count < Self.freeCostLimit
+    }
+
+    /// Alle vorhandenen Mängel des Projekts zählen, auch behobene.
+    var canCreateDefect: Bool {
+        isPro || defects.count < Self.freeDefectLimit
     }
 
     var openTasks: [TaskItem] {
@@ -651,6 +660,11 @@ final class BaumioAppViewModel {
         }
     }
 
+    /// Produktdaten zu einem Link lesen. Fehler werden still als `nil` behandelt.
+    func linkVorschau(url: String) async -> LinkVorschau? {
+        try? await mitToken { try await supabase.linkVorschau(url: url, accessToken: $0) }
+    }
+
     /// Speichert den Plan (RPC) und lädt danach die Projektdaten neu; das Zielprojekt wird ausgewählt.
     func importierePlan(daten: [String: Any]) async throws -> PlanImportErgebnis {
         let ergebnis = try await mitToken { try await supabase.importierePlan(daten: daten, accessToken: $0) }
@@ -848,6 +862,58 @@ final class BaumioAppViewModel {
         tasks.removeAll { $0.id == task.id }
         taskPhotos.removeValue(forKey: task.id)
         await refreshStorageUsage()
+    }
+
+    /// Verschiebt Materialposten innerhalb eines Bereichs: Liste sofort lokal aktualisieren, `sort_order` der betroffenen
+    /// Zeilen danach speichern. Schlägt das Speichern fehl, wird die vorherige Reihenfolge wiederhergestellt
+    /// (bereits gespeicherte Zeilen werden zurückgeschrieben) und die Fehlermeldung angezeigt.
+    func moveMaterials(bereich: String, sichtbar: [MaterialItem], from: IndexSet, to: Int) {
+        let changes = MaterialSortierung.neueSortierung(materialien: materials, bereich: bereich, sichtbar: sichtbar, von: from, nach: to)
+        guard !changes.isEmpty else { return }
+        let snapshot = materials
+        func applyLocally() {
+            for index in materials.indices {
+                if let order = changes[materials[index].id] { materials[index].sortOrder = order }
+            }
+        }
+        applyLocally() // sofort sichtbar, noch vor dem Netzwerkaufruf
+        handle { [self] in
+            // `handle` wiederholt den Block nach einem Token-Refresh; die lokale Änderung ist dann evtl. schon zurückgesetzt.
+            applyLocally()
+            var saved: [UUID] = []
+            do {
+                let context = try await supabaseContext()
+                for (id, order) in changes {
+                    try await supabase.update(UpdateSupabaseMaterialSortOrder(sortOrder: order), in: "materials", id: id, accessToken: context.accessToken)
+                    saved.append(id)
+                }
+            } catch {
+                materials = snapshot
+                // Best effort: schon gespeicherte Zeilen auf den alten Wert zurücksetzen, damit Server und App übereinstimmen.
+                if let context = try? await supabaseContext() {
+                    for id in saved {
+                        guard let old = snapshot.first(where: { $0.id == id })?.sortOrder else { continue }
+                        try? await supabase.update(UpdateSupabaseMaterialSortOrder(sortOrder: old), in: "materials", id: id, accessToken: context.accessToken)
+                    }
+                }
+                throw error
+            }
+        }
+    }
+
+    /// Legt einen Raum/Bereich an (oder liefert den gleichnamigen vorhandenen zurück – ohne Groß-/Kleinschreibung).
+    func findOrCreateArea(name: String) async throws -> ProjectArea {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { throw AppError.validation("Bitte einen Raumnamen eingeben.") }
+        if let existing = areas.first(where: { $0.name.compare(clean, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }) {
+            return existing
+        }
+        let context = try await supabaseContext()
+        let rows: [SupabaseAreaRow] = try await supabase.insertReturning(NewSupabaseArea(projectID: context.projectID, name: clean), into: "areas", accessToken: context.accessToken)
+        guard let created = rows.first?.appArea else { throw SupabaseError.invalidResponse }
+        areas.append(created)
+        areas.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        return created
     }
 
     func deleteMaterial(_ material: MaterialItem) async throws {
@@ -1119,6 +1185,8 @@ final class BaumioAppViewModel {
         }
         tasks = details.tasks
         materials = details.materials
+        constructionPhases = details.phases
+        areas = details.areas
         costs = details.costs
         offers = details.offers
         defects = details.defects
@@ -1374,9 +1442,11 @@ final class BaumioAppViewModel {
         return created
     }
 
-    func createMaterial(name: String, quantity: Decimal, unit: String, supplier: String, articleNumber: String, price: Decimal, priceActual: Decimal? = nil, status: String, orderDate: Date?, deliveryDate: Date?, notes: String, fundingItemID: UUID? = nil, url: String = "") async throws {
+    func createMaterial(name: String, quantity: Decimal, unit: String, supplier: String, articleNumber: String, price: Decimal, priceActual: Decimal? = nil, status: String, orderDate: Date?, deliveryDate: Date?, notes: String, fundingItemID: UUID? = nil, url: String = "", bereich: String = "", imageURL: String = "", tradeID: UUID? = nil, phaseID: UUID? = nil, areaID: UUID? = nil, appointmentID: UUID? = nil) async throws {
         let context = try await supabaseContext()
         let encodedNotes = FundingLinkCoder.encode(fundingID: fundingItemID, userNotes: notes)
+        // Neue Posten kommen ans Ende der manuellen Reihenfolge.
+        let nextSortOrder = (materials.map(\.sortOrder).max() ?? -1) + 1
         let rows: [SupabaseMaterialRow] = try await supabase.insertReturning(
             NewSupabaseMaterial(
                 projectID: context.projectID,
@@ -1391,7 +1461,15 @@ final class BaumioAppViewModel {
                 orderDate: orderDate.map(BaumioDateFormatter.string(from:)),
                 deliveryDate: deliveryDate.map(BaumioDateFormatter.string(from:)),
                 notes: encodedNotes,
-                url: url.nilIfEmpty
+                link: url.nilIfEmpty,
+                url: url.nilIfEmpty,
+                imageURL: url.nilIfEmpty == nil ? nil : imageURL.nilIfEmpty,
+                bereich: MaterialSortierung.normalisiert(bereich).nilIfEmpty,
+                sortOrder: nextSortOrder,
+                tradeID: tradeID,
+                phaseID: phaseID,
+                areaID: areaID,
+                appointmentID: appointmentID
             ),
             into: "materials",
             accessToken: context.accessToken
@@ -1450,6 +1528,12 @@ final class BaumioAppViewModel {
 
     @discardableResult
     func createDefect(description: String, trade: String = "", responsible: String = "", deadline: Date = Date(), severity: String, importance: String, status: String, floorPlanID: UUID? = nil, pinX: Double? = nil, pinY: Double? = nil) async throws -> DefectItem {
+        guard canCreateDefect else {
+            // Wie die Server-Grenze: Premium-Hinweis zeigen, kein Fehler-Toast und kein Fehlerlog.
+            let text = "Im kostenlosen Plan sind \(Self.freeDefectLimit) Mängel pro Projekt möglich. Mit Baumio Pro erfasst du unbegrenzt Mängel, exportierst PDFs und nutzt den Grundriss."
+            PlanLimitPresenter.present(text: text)
+            throw SupabaseError.planLimit(table: "defects", text: text)
+        }
         let context = try await supabaseContext()
         let encoded = DefectMetaCoder.encode(trade: trade, responsible: responsible, deadline: deadline, userNotes: description, pinX: pinX, pinY: pinY)
         let rows: [SupabaseDefectRow] = try await supabase.insertReturning(NewSupabaseDefect(projectID: context.projectID, description: encoded, severity: severity, importance: importance, status: status, floorPlanID: floorPlanID), into: "defects", accessToken: context.accessToken)
@@ -1965,9 +2049,12 @@ final class BaumioAppViewModel {
         }
     }
 
-    func updateMaterial(_ material: MaterialItem, name: String, quantity: Decimal, unit: String, supplier: String, articleNumber: String, priceEstimated: Decimal?, priceActual: Decimal?, status: String, notes: String, fundingItemID: UUID? = nil, url: String = "") async throws {
+    func updateMaterial(_ material: MaterialItem, name: String, quantity: Decimal, unit: String, supplier: String, articleNumber: String, priceEstimated: Decimal?, priceActual: Decimal?, status: String, notes: String, fundingItemID: UUID? = nil, url: String = "", bereich: String = "", imageURL: String = "", tradeID: UUID? = nil, phaseID: UUID? = nil, areaID: UUID? = nil, appointmentID: UUID? = nil) async throws {
         let context = try await supabaseContext()
         let encodedNotes = FundingLinkCoder.encode(fundingID: fundingItemID, userNotes: notes)
+        // Ohne Link kein Produktbild.
+        let cleanImageURL = url.nilIfEmpty == nil ? nil : imageURL.nilIfEmpty
+        let cleanBereich = MaterialSortierung.normalisiert(bereich)
         let dates = Self.materialStatusDates(material, status: status, today: BaumioDateFormatter.string(from: Date()))
         try await supabase.update(
             UpdateSupabaseMaterial(
@@ -1980,9 +2067,15 @@ final class BaumioAppViewModel {
                 priceActual: priceActual,
                 status: status,
                 notes: encodedNotes,
-                url: url.nilIfEmpty,
+                link: url.nilIfEmpty,
                 orderDate: dates.orderDate,
-                deliveryDateActual: dates.deliveryDateActual
+                deliveryDateActual: dates.deliveryDateActual,
+                bereich: cleanBereich.nilIfEmpty,
+                imageURL: cleanImageURL,
+                tradeID: tradeID,
+                phaseID: phaseID,
+                areaID: areaID,
+                appointmentID: appointmentID
             ),
             in: "materials",
             id: material.id,
@@ -2002,6 +2095,12 @@ final class BaumioAppViewModel {
             materials[i].notes = notes
             materials[i].fundingItemID = fundingItemID
             materials[i].url = url
+            materials[i].imageURL = cleanImageURL ?? ""
+            materials[i].bereich = cleanBereich
+            materials[i].tradeID = tradeID
+            materials[i].phaseID = phaseID
+            materials[i].areaID = areaID
+            materials[i].appointmentID = appointmentID
         }
     }
 
@@ -2208,6 +2307,8 @@ final class BaumioAppViewModel {
         diary = []
         tasks = []
         materials = []
+        constructionPhases = []
+        areas = []
         documents = []
         costs = []
         offers = []
