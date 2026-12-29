@@ -426,7 +426,7 @@ struct ProjectSetupWizardView: View {
                     SecondaryButton(title: "Zurück", systemImage: "arrow.left") {
                         withAnimation { step = 1 }
                     }
-                    PrimaryButton(title: isCreating ? "Erstelle …" : "Projekt erstellen", systemImage: "plus.circle.fill") {
+                    PrimaryButton(title: isCreating ? "Erstelle …" : "Projekt erstellen", systemImage: "plus.circle.fill", isLoading: isCreating) {
                         Task {
                             isCreating = true
                             creationError = nil
@@ -775,7 +775,7 @@ struct AuthView: View {
                                     .foregroundStyle(BaumioTheme.secondaryText)
                             }
 
-                            PrimaryButton(title: model.isLoading ? "Bitte warten …" : mode.rawValue, systemImage: "person.fill") {
+                            PrimaryButton(title: model.isLoading ? "Bitte warten …" : mode.rawValue, systemImage: "person.fill", isLoading: model.isLoading) {
                                 Task {
                                     if mode == .login {
                                         await model.login()
@@ -817,6 +817,7 @@ struct AuthView: View {
 struct DashboardView: View {
     @Bindable var model: BaumioAppViewModel
     @State private var bauberichtExport: ShareableURL?
+    @State private var isExportingReport = false
 
     private var projectSelection: Binding<UUID?> {
         Binding(
@@ -945,9 +946,11 @@ struct DashboardView: View {
             }
 
             if let project = model.selectedProject {
-                SecondaryButton(title: "Baubericht exportieren", systemImage: "square.and.arrow.up") {
-                    if let url = BauberichtPDFExporter.export(model: model, project: project) {
-                        bauberichtExport = ShareableURL(url: url)
+                SecondaryButton(title: "Baubericht exportieren", systemImage: "square.and.arrow.up", isLoading: isExportingReport) {
+                    runWithProgress($isExportingReport) {
+                        if let url = BauberichtPDFExporter.export(model: model, project: project) {
+                            bauberichtExport = ShareableURL(url: url)
+                        }
                     }
                 }
             }
@@ -1166,7 +1169,7 @@ struct ProjectsView: View {
             }
 
             if model.projects.isEmpty {
-                EmptyStateView(
+                EmptyStateView(isLoading: model.isLoadingData, 
                     title: "Keine Projekte vorhanden",
                     message: model.usesSupabase ? "Für diesen Supabase-Account wurden noch keine Projekte geladen." : "Lege dein erstes Projekt an.",
                     systemImage: "building.2"
@@ -1220,16 +1223,8 @@ struct ProjectsView: View {
         .sheet(item: $editingProject) { project in
             ProjectEditorView(model: model, editing: project)
         }
-        .alert("Projekt löschen?", isPresented: Binding(get: { deletingProject != nil }, set: { if !$0 { deletingProject = nil } })) {
-            Button("Abbrechen", role: .cancel) { deletingProject = nil }
-            Button("Löschen", role: .destructive) {
-                if let p = deletingProject {
-                    model.handle { try await model.deleteProject(p) }
-                    deletingProject = nil
-                }
-            }
-        } message: {
-            Text("Das Projekt \"\(deletingProject?.name ?? "")\" und alle zugehörigen Daten werden unwiderruflich gelöscht.")
+        .deleteConfirmation("Projekt löschen?", item: $deletingProject, message: { p in "Das Projekt \"\(p.name)\" und alle zugehörigen Daten werden unwiderruflich gelöscht." }) { p in
+            model.handle { try await model.deleteProject(p) }
         }
     }
 }
@@ -1384,7 +1379,7 @@ struct TradesView: View {
             }
 
             if model.trades.isEmpty {
-                EmptyStateView(
+                EmptyStateView(isLoading: model.isLoadingData, 
                     title: "Noch keine Firmen",
                     message: "Lege Handwerksbetriebe an, um Kosten, Bewertungen und Kontaktdaten zuzuordnen.",
                     systemImage: "person.2"
@@ -1526,13 +1521,8 @@ struct TradesView: View {
         .sheet(isPresented: $showingFavorites) {
             FavoriteFirmsSheet(model: model, favoriteFirmsData: $favoriteFirmsData)
         }
-        .alert("Firma löschen?", isPresented: Binding(get: { deletingTrade != nil }, set: { if !$0 { deletingTrade = nil } })) {
-            Button("Abbrechen", role: .cancel) { deletingTrade = nil }
-            Button("Löschen", role: .destructive) {
-                if let t = deletingTrade { model.handle { try await model.deleteTrade(t) }; deletingTrade = nil }
-            }
-        } message: {
-            Text("\(deletingTrade.map { $0.company.isEmpty ? $0.name : $0.company } ?? "diese Firma") wird unwiderruflich gelöscht.")
+        .deleteConfirmation("Firma löschen?", item: $deletingTrade, message: { t in "\(t.company.isEmpty ? t.name : t.company) wird unwiderruflich gelöscht." }) { t in
+            model.handle { try await model.deleteTrade(t) }
         }
     }
 }
@@ -1543,6 +1533,7 @@ struct FavoriteFirmsSheet: View {
     @Bindable var model: BaumioAppViewModel
     @Binding var favoriteFirmsData: Data
     @Environment(\.dismiss) private var dismiss
+    @State private var deletingFavorite: FavoriteFirm?
     @State private var isImporting = false
     @State private var importError: String?
 
@@ -1588,8 +1579,9 @@ struct FavoriteFirmsSheet: View {
                             }
                         }
                         .padding(.vertical, 4)
+                        // Wischen öffnet nur die Bestätigung (Halten zum Löschen).
                         .swipeActions(edge: .trailing) {
-                            Button("Löschen", role: .destructive) { removeFavorite(fav) }
+                            Button("Löschen", role: .destructive) { deletingFavorite = fav }
                         }
                         .swipeActions(edge: .leading) {
                             Button {
@@ -1632,6 +1624,9 @@ struct FavoriteFirmsSheet: View {
                     Button("Fertig") { dismiss() }
                 }
             }
+            .deleteConfirmation("Favorit löschen?", item: $deletingFavorite, message: { "\($0.company.isEmpty ? $0.name : $0.company) wird aus den Favoriten entfernt." }) { fav in
+                removeFavorite(fav)
+            }
             .alert("Fehler", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
                 Button("OK") { importError = nil }
             } message: {
@@ -1650,11 +1645,13 @@ struct ScheduleView: View {
     @State private var showingEditor = false
     @State private var editingItem: EditingItem?
     @State private var deletingAppointment: ScheduleItem?
+    @State private var isExportingGantt = false
     @State private var exportSheet: ShareableURL?
     @State private var searchText = ""
     @State private var calendarMessage: String?
     @State private var showingCalendarAlert = false
     @State private var bauplanOffen = true
+    @State private var materialSheetItem: ScheduleItem?
     private let modes = ["Liste", "Zeitstrahl"]
 
     private var bauplanSichtbar: Bool {
@@ -1751,6 +1748,36 @@ struct ScheduleView: View {
         }
     }
 
+    /// Pro: dringendes Material je Termin für die Warnung am Gantt-Balken.
+    private var ganttMaterialWarnungen: [UUID: Int] {
+        guard model.isPro else { return [:] }
+        let plan = model.materialPlan
+        var ergebnis: [UUID: Int] = [:]
+        for s in model.schedule {
+            let n = plan.dringendeMaterialien(fuer: s.id).count
+            if n > 0 { ergebnis[s.id] = n }
+        }
+        return ergebnis
+    }
+
+    /// „📦 x/y Material da“ bzw. „Material hinzufügen“ – öffnet die Materialauswahl des Termins.
+    @ViewBuilder
+    private func materialZeile(_ item: ScheduleItem, plan: MaterialPlan) -> some View {
+        let stand = plan.materialDa(fuer: item.id)
+        if stand != nil || model.canEditSelectedProject {
+            Button {
+                if model.canEditSelectedProject { materialSheetItem = item }
+            } label: {
+                Text(stand.map { "📦 \($0.da)/\($0.gesamt) Material da" } ?? "Material hinzufügen")
+                    .font(.footnote.bold())
+                    .foregroundStyle(stand == nil ? BaumioTheme.accent : BaumioTheme.primaryText)
+                    .frame(minHeight: 44, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+            .disabled(!model.canEditSelectedProject)
+        }
+    }
+
     private var filteredSchedule: [ScheduleItem] {
         guard !searchText.isEmpty else { return model.schedule }
         let q = searchText.lowercased()
@@ -1774,12 +1801,14 @@ struct ScheduleView: View {
 
             if viewMode == "Zeitstrahl" {
                 BaumioCard {
-                    GanttChartView(items: model.schedule)
+                    GanttChartView(items: model.schedule, materialWarnungen: ganttMaterialWarnungen)
                 }
                 if model.isPro {
-                    SecondaryButton(title: "Bauzeitenplan als PDF exportieren", systemImage: "square.and.arrow.up") {
-                        if let url = GanttPDFExporter.export(items: model.schedule, projectName: model.selectedProject?.name ?? "Projekt", date: Date()) {
-                            exportSheet = ShareableURL(url: url)
+                    SecondaryButton(title: "Bauzeitenplan als PDF exportieren", systemImage: "square.and.arrow.up", isLoading: isExportingGantt) {
+                        runWithProgress($isExportingGantt) {
+                            if let url = GanttPDFExporter.export(items: model.schedule, projectName: model.selectedProject?.name ?? "Projekt", date: Date()) {
+                                exportSheet = ShareableURL(url: url)
+                            }
                         }
                     }
                     .disabled(model.schedule.isEmpty)
@@ -1821,10 +1850,11 @@ struct ScheduleView: View {
                     }
                 }
                 if model.schedule.isEmpty {
-                    EmptyStateView(title: "Keine Termine", message: "Lege deinen ersten Termin an.", systemImage: "calendar")
+                    EmptyStateView(isLoading: model.isLoadingData, title: "Keine Termine", message: "Lege deinen ersten Termin an.", systemImage: "calendar")
                 } else if filteredSchedule.isEmpty {
                     ContentUnavailableView.search(text: searchText)
                 }
+                let materialPlan = model.materialPlan
                 ForEach(filteredSchedule) { item in
                     BaumioCard {
                         VStack(alignment: .leading, spacing: 10) {
@@ -1855,12 +1885,16 @@ struct ScheduleView: View {
                                     .foregroundStyle(BaumioTheme.secondaryText)
                             }
                             Text(item.notes).font(.footnote).foregroundStyle(BaumioTheme.secondaryText)
+                            materialZeile(item, plan: materialPlan)
                         }
                     }
                 }
             }
         }
         .searchable(text: $searchText, prompt: "Termin suchen …")
+        .sheet(item: $materialSheetItem) { item in
+            MaterialZuordnungSheet(model: model, schritt: item)
+        }
         .sheet(isPresented: $showingEditor) {
             QuickAddView(kind: .appointment, model: model)
         }
@@ -1875,13 +1909,8 @@ struct ScheduleView: View {
         } message: {
             Text(calendarMessage ?? "")
         }
-        .alert("Termin löschen?", isPresented: Binding(get: { deletingAppointment != nil }, set: { if !$0 { deletingAppointment = nil } })) {
-            Button("Abbrechen", role: .cancel) { deletingAppointment = nil }
-            Button("Löschen", role: .destructive) {
-                if let a = deletingAppointment { model.handle { try await model.deleteAppointment(a) }; deletingAppointment = nil }
-            }
-        } message: {
-            Text("\(deletingAppointment?.title ?? "dieser Termin") wird unwiderruflich gelöscht.")
+        .deleteConfirmation("Termin löschen?", item: $deletingAppointment, message: { a in "\(a.title) wird unwiderruflich gelöscht." }) { a in
+            model.handle { try await model.deleteAppointment(a) }
         }
     }
 
@@ -1963,7 +1992,7 @@ struct DiaryView: View {
             PrimaryButton(title: "Eintrag anlegen", systemImage: "plus", action: { showingEditor = true })
 
             if model.diary.isEmpty {
-                EmptyStateView(
+                EmptyStateView(isLoading: model.isLoadingData, 
                     title: "Noch keine Einträge",
                     message: "Halte täglich fest, was auf der Baustelle passiert ist – mit Wetter, Firmen und Fotos.",
                     systemImage: "book.pages"
@@ -2004,13 +2033,8 @@ struct DiaryView: View {
         .sheet(item: $editingItem) { item in
             QuickAddView(editing: item, model: model)
         }
-        .alert("Eintrag löschen?", isPresented: Binding(get: { deletingEntry != nil }, set: { if !$0 { deletingEntry = nil } })) {
-            Button("Abbrechen", role: .cancel) { deletingEntry = nil }
-            Button("Löschen", role: .destructive) {
-                if let e = deletingEntry { model.handle { try await model.deleteDiaryEntry(e) }; deletingEntry = nil }
-            }
-        } message: {
-            Text("Der Tagebucheintrag vom \(deletingEntry.map { $0.date.formatted(date: .long, time: .omitted) } ?? "") wird unwiderruflich gelöscht.")
+        .deleteConfirmation("Eintrag löschen?", item: $deletingEntry, message: { e in "Der Tagebucheintrag vom \(e.date.formatted(date: .long, time: .omitted)) wird unwiderruflich gelöscht." }) { e in
+            model.handle { try await model.deleteDiaryEntry(e) }
         }
     }
 }
@@ -2038,7 +2062,7 @@ struct TasksView: View {
             PrimaryButton(title: "Aufgabe anlegen", systemImage: "plus", action: { showingEditor = true })
 
             if model.tasks.isEmpty {
-                EmptyStateView(
+                EmptyStateView(isLoading: model.isLoadingData, 
                     title: "Keine Aufgaben",
                     message: "Lege Aufgaben mit Priorität und Fälligkeit an, damit auf der Baustelle nichts untergeht.",
                     systemImage: "checklist"
@@ -2093,13 +2117,8 @@ struct TasksView: View {
         .sheet(item: $editingItem) { item in
             QuickAddView(editing: item, model: model)
         }
-        .alert("Aufgabe löschen?", isPresented: Binding(get: { deletingTask != nil }, set: { if !$0 { deletingTask = nil } })) {
-            Button("Abbrechen", role: .cancel) { deletingTask = nil }
-            Button("Löschen", role: .destructive) {
-                if let t = deletingTask { model.handle { try await model.deleteTask(t) }; deletingTask = nil }
-            }
-        } message: {
-            Text("\(deletingTask?.title ?? "diese Aufgabe") wird unwiderruflich gelöscht.")
+        .deleteConfirmation("Aufgabe löschen?", item: $deletingTask, message: { t in "\(t.title) wird unwiderruflich gelöscht." }) { t in
+            model.handle { try await model.deleteTask(t) }
         }
     }
 }
@@ -2156,6 +2175,7 @@ struct MaterialsView: View {
     }
 
     var body: some View {
+        let plan = model.materialPlan
         List {
             Section {
                 VStack(alignment: .leading, spacing: 18) {
@@ -2164,12 +2184,15 @@ struct MaterialsView: View {
                     PrimaryButton(title: "Material anlegen", systemImage: "plus", action: { showingEditor = true })
 
                     if model.materials.isEmpty {
-                        EmptyStateView(
+                        EmptyStateView(isLoading: model.isLoadingData, 
                             title: "Keine Materialien",
                             message: "Erfasse Material mit Menge, Preis und Lieferstatus – die Summen fließen in die Kostenübersicht ein.",
                             systemImage: "shippingbox"
                         )
                     }
+
+                    MaterialJetztBestellenCard(model: model, plan: plan)
+                    MaterialVorschlaegeCard(model: model, plan: plan)
 
                     BaumioCard {
                         VStack(alignment: .leading, spacing: 12) {
@@ -2216,7 +2239,7 @@ struct MaterialsView: View {
             ForEach(gruppen) { gruppe in
                 Section {
                     ForEach(gruppe.items) { material in
-                        materialKarte(material)
+                        materialKarte(material, plan: plan)
                             .listRowInsets(EdgeInsets(top: 7, leading: 20, bottom: 7, trailing: 20))
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
@@ -2289,19 +2312,8 @@ struct MaterialsView: View {
         .sheet(item: $csvMaterialSheet) { shareable in
             ShareSheet(items: [shareable.url])
         }
-        .confirmationDialog(
-            "Material löschen?",
-            isPresented: Binding(get: { deletingMaterial != nil }, set: { if !$0 { deletingMaterial = nil } }),
-            titleVisibility: .visible,
-            presenting: deletingMaterial
-        ) { material in
-            Button("Löschen", role: .destructive) {
-                haptik(.heavy)
-                model.handle { try await model.deleteMaterial(material) }
-            }
-            Button("Abbrechen", role: .cancel) {}
-        } message: { material in
-            Text("\(material.name) wird unwiderruflich gelöscht.")
+        .deleteConfirmation("Material löschen?", item: $deletingMaterial, message: { "\($0.name) wird unwiderruflich gelöscht." }) { material in
+            model.handle { try await model.deleteMaterial(material) }
         }
     }
 
@@ -2325,7 +2337,7 @@ struct MaterialsView: View {
 
     /// Eine Materialkarte als Listenzeile.
     @ViewBuilder
-    private func materialKarte(_ material: MaterialItem) -> some View {
+    private func materialKarte(_ material: MaterialItem, plan: MaterialPlan) -> some View {
         BaumioCard {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .top) {
@@ -2382,6 +2394,9 @@ struct MaterialsView: View {
                     .accessibilityLabel("Materialstatus ändern")
                 }
                 .foregroundStyle(BaumioTheme.primaryText)
+                if let ampel = model.materialAmpel(material, plan: plan) {
+                    MaterialAmpelZeile(text: ampel.text, farbe: ampel.farbe)
+                }
                 if !material.articleNumber.isEmpty {
                     Text("Artikelnummer: \(material.articleNumber)").font(.footnote).foregroundStyle(BaumioTheme.secondaryText)
                 }
@@ -2477,7 +2492,7 @@ struct TimeLogsView: View {
             }
 
             if model.timeLogs.isEmpty {
-                EmptyStateView(
+                EmptyStateView(isLoading: model.isLoadingData, 
                     title: "Noch keine Zeiten erfasst",
                     message: "Erfasse Planungs-, Termin- oder Handwerkszeiten, um deinen Aufwand auszuwerten.",
                     systemImage: "clock"
@@ -2699,7 +2714,7 @@ struct HandoverProtocolSignatureView: View {
                 SecondaryButton(title: "Löschen", systemImage: "eraser") {
                     canvas.wrappedValue = SignatureDrawing()
                 }
-                PrimaryButton(title: actionLabel, systemImage: "checkmark.circle.fill", action: action)
+                PrimaryButton(title: actionLabel, systemImage: "checkmark.circle.fill", isLoading: isSaving, action: action)
                     .disabled(canvas.wrappedValue.strokes.isEmpty || isSaving)
             }
             Spacer()
@@ -2764,7 +2779,7 @@ struct HandoverView: View {
             SecondaryButton(title: "Vorlage laden / importieren", systemImage: "list.bullet.clipboard") { showingTemplates = true }
 
             if model.isPro {
-                SecondaryButton(title: isExportingPDF ? "Wird erstellt …" : "Protokoll als PDF exportieren", systemImage: "square.and.arrow.up") {
+                SecondaryButton(title: isExportingPDF ? "Wird erstellt …" : "Protokoll als PDF exportieren", systemImage: "square.and.arrow.up", isLoading: isExportingPDF) {
                     Task { await exportProtocolPDF() }
                 }
                 .disabled(model.handoverItems.isEmpty || isExportingPDF)
@@ -2790,7 +2805,7 @@ struct HandoverView: View {
             }
 
             if model.handoverItems.isEmpty {
-                EmptyStateView(
+                EmptyStateView(isLoading: model.isLoadingData, 
                     title: "Noch keine Prüfpunkte",
                     message: "Lege Prüfpunkte für die Bauabnahme an. Jedes Gewerk wird separat abgenommen.",
                     systemImage: "checkmark.seal"
@@ -3235,7 +3250,7 @@ struct DocumentsView: View {
             }
 
             if model.documents.isEmpty {
-                EmptyStateView(
+                EmptyStateView(isLoading: model.isLoadingData, 
                     title: "Noch keine Dokumente",
                     message: "Lade dein erstes Dokument oder Foto hoch – es wird komprimiert und privat gespeichert.",
                     systemImage: "doc.text"
@@ -3492,6 +3507,7 @@ struct CostsView: View {
     @State private var deletingCost: CostItem?
     @State private var searchText = ""
     @State private var csvExportSheet: ShareableURL?
+    @State private var abgleichCost: CostItem?
 
     private var filteredCosts: [CostItem] {
         let base = searchText.isEmpty ? model.costs : {
@@ -3543,7 +3559,7 @@ struct CostsView: View {
                 }
             }
             if model.costs.isEmpty && model.materials.isEmpty {
-                EmptyStateView(
+                EmptyStateView(isLoading: model.isLoadingData, 
                     title: "Keine Kosten vorhanden",
                     message: model.usesSupabase ? "Für diesen Supabase-Account wurden noch keine Kosten geladen." : "Erfasse die ersten Kosten für dein Projekt.",
                     systemImage: "eurosign.circle"
@@ -3620,6 +3636,9 @@ struct CostsView: View {
                                 }
                                 Menu {
                                     Button("Bearbeiten") { editingItem = .cost(cost) }
+                                    if model.isPro, let positionen = cost.details?.positionen, !positionen.isEmpty {
+                                        Button("Mit Angebot abgleichen (KI)") { abgleichCost = cost }
+                                    }
                                     Button("Löschen", role: .destructive) {
                                         deletingCost = cost
                                     }
@@ -3652,6 +3671,13 @@ struct CostsView: View {
                             .font(.footnote.bold())
                             if !cost.invoiceReference.isEmpty {
                                 Text("Rechnung: \(cost.invoiceReference)").font(.footnote).foregroundStyle(BaumioTheme.secondaryText)
+                            }
+                            if let bis = cost.skontoBis, let prozent = cost.skontoProzent,
+                               Skonto.istLaufend(bis: bis, status: cost.status) {
+                                Label("Skonto: \(Skonto.prozentText(prozent)) % bis \(Skonto.datumText(bis)) – \(Skonto.ersparnis(betrag: cost.planned, prozent: prozent).euroString) sparen",
+                                      systemImage: "percent")
+                                    .font(.footnote.bold())
+                                    .foregroundStyle(BaumioTheme.success)
                             }
                             if let due = cost.dueDate {
                                 Label("Fällig: \(due.formatted(date: .abbreviated, time: .omitted))", systemImage: "calendar.badge.exclamationmark")
@@ -3745,16 +3771,14 @@ struct CostsView: View {
         .sheet(isPresented: $showingScanner) {
             DocumentScannerSheet(docType: .rechnung, model: model)
         }
+        .sheet(item: $abgleichCost) { cost in
+            RechnungAbgleichSheet(cost: cost, model: model)
+        }
         .sheet(item: $csvExportSheet) { shareable in
             ShareSheet(items: [shareable.url])
         }
-        .alert("Kostenposition löschen?", isPresented: Binding(get: { deletingCost != nil }, set: { if !$0 { deletingCost = nil } })) {
-            Button("Abbrechen", role: .cancel) { deletingCost = nil }
-            Button("Löschen", role: .destructive) {
-                if let c = deletingCost { model.handle { try await model.deleteCost(c) }; deletingCost = nil }
-            }
-        } message: {
-            Text("\(deletingCost?.title ?? "diese Position") wird unwiderruflich gelöscht.")
+        .deleteConfirmation("Kostenposition löschen?", item: $deletingCost, message: { c in "\(c.title) wird unwiderruflich gelöscht." }) { c in
+            model.handle { try await model.deleteCost(c) }
         }
     }
 
@@ -3793,6 +3817,7 @@ struct OffersView: View {
     @State private var showingEditor = false
     @State private var editingItem: EditingItem?
     @State private var showingScanner = false
+    @State private var showingVergleich = false
     @State private var deletingOffer: OfferItem?
 
     private var groupedOffers: [(scope: String, offers: [OfferItem])] {
@@ -3831,10 +3856,15 @@ struct OffersView: View {
                 SecondaryButton(title: "Angebot scannen", systemImage: "doc.viewfinder") {
                     showingScanner = true
                 }
+                if model.offers.count >= 2 {
+                    SecondaryButton(title: "Angebote per KI vergleichen", systemImage: "sparkles") {
+                        showingVergleich = true
+                    }
+                }
             }
 
             if model.offers.isEmpty {
-                EmptyStateView(
+                EmptyStateView(isLoading: model.isLoadingData, 
                     title: "Keine Angebote vorhanden",
                     message: "Erfasse Angebote von verschiedenen Firmen. Mit einer Ausschreibungsbezeichnung werden sie automatisch verglichen.",
                     systemImage: "doc.badge.clock"
@@ -3901,6 +3931,9 @@ struct OffersView: View {
         }
         .sheet(isPresented: $showingScanner) {
             DocumentScannerSheet(docType: .angebot, model: model)
+        }
+        .sheet(isPresented: $showingVergleich) {
+            AngebotsvergleichSheet(model: model)
         }
         .deleteConfirmation("Angebot löschen?", item: $deletingOffer, message: { "Das Angebot von \($0.provider) wird unwiderruflich gelöscht." }) { offer in
             model.handle { try await model.deleteOffer(offer) }
@@ -4145,6 +4178,11 @@ struct DocumentScannerSheet: View {
     @State private var rFahrt = ""
     @State private var rStatus = "offen"
     @State private var rNotes = ""
+    @State private var rDetails: BelegDetails?
+    @State private var rSkontoProzent: Double?
+    @State private var rSkontoTage: Int?
+    @State private var rSkontoBis: Date?
+    @State private var rDatumErkannt = false
 
     // Angebot-Felder
     @State private var aFirma = ""
@@ -4155,6 +4193,12 @@ struct DocumentScannerSheet: View {
     @State private var aGewerk = ""
     @State private var aScope = ""
     @State private var aNotes = ""
+    @State private var aDetails: BelegDetails?
+
+    /// Skonto nur bei 0 < Prozent ≤ 20 und bekanntem Enddatum (sonst Rechnungsdatum + Tage).
+    private var rSkonto: Skonto.Regel? {
+        Skonto.regel(prozent: rSkontoProzent, bis: rSkontoBis, tage: rSkontoTage, rechnungsdatum: rDatumErkannt ? rDatum : nil)
+    }
 
     var body: some View {
         NavigationStack {
@@ -4343,6 +4387,12 @@ struct DocumentScannerSheet: View {
                         Text("Bezahlt").tag("bezahlt")
                     }
                 }
+                if let regel = rSkonto {
+                    Section("Skonto") {
+                        Label(Skonto.formularHinweis(regel), systemImage: "percent")
+                            .font(.footnote)
+                    }
+                }
                 Section("Notizen") {
                     TextField("Notizen (optional)", text: $rNotes, axis: .vertical).lineLimit(2...4)
                 }
@@ -4428,7 +4478,12 @@ struct DocumentScannerSheet: View {
         rArbeit = r.arbeitskosten > 0 ? NSDecimalNumber(decimal: r.arbeitskosten).stringValue : ""
         rFahrt  = r.fahrkosten > 0 ? NSDecimalNumber(decimal: r.fahrkosten).stringValue : ""
         if let d = r.datum        { rDatum  = d }
+        rDatumErkannt = r.datum != nil
         if let f = r.faelligAm   { rFaellig = f }
+        rDetails = r.details
+        rSkontoProzent = r.skontoProzent
+        rSkontoTage = r.skontoTage
+        rSkontoBis = r.skontoBis
     }
 
     private func prefillAngebot(_ a: AngebotScanResult) {
@@ -4437,6 +4492,7 @@ struct DocumentScannerSheet: View {
         aNummer    = a.angebotsnummer
         aLeistung  = a.leistung
         aGewerk    = a.gewerk
+        aDetails   = a.details
         if let d = a.gueltigBis { aGueltigBis = d }
     }
 
@@ -4461,7 +4517,9 @@ struct DocumentScannerSheet: View {
                     invoiceDate: hasInvoice ? rDatum : nil,
                     dueDate: hasInvoice ? rFaellig : nil,
                     laborAmount: labor,
-                    travelAmount: fahrt
+                    travelAmount: fahrt,
+                    details: rDetails,
+                    skonto: hasInvoice ? rSkonto : nil
                 )
                 if saveAsDocument, let data = scannedImageData {
                     let ext = scannedMimeType.contains("pdf") ? "pdf" : "jpg"
@@ -4481,7 +4539,8 @@ struct DocumentScannerSheet: View {
                     validUntil: aGueltigBis,
                     status: "Erhalten",
                     notes: aNotes,
-                    scope: aScope
+                    scope: aScope,
+                    details: aDetails
                 )
                 if saveAsDocument, let data = scannedImageData {
                     let ext = scannedMimeType.contains("pdf") ? "pdf" : "jpg"
@@ -5089,22 +5148,17 @@ struct PhotoViewerSheet: View {
                     .accessibilityLabel("Foto löschen")
                 }
             }
-            .alert("Foto löschen?", isPresented: $confirmingDelete) {
-                Button("Abbrechen", role: .cancel) {}
-                Button("Löschen", role: .destructive) {
-                    isDeleting = true
-                    Task {
-                        do {
-                            try await model.deletePhoto(bucket: bucket, photo: photo)
-                            dismiss()
-                        } catch {
-                            model.actionError = error.localizedDescription
-                            isDeleting = false
-                        }
+            .deleteConfirmation("Foto löschen?", isPresented: $confirmingDelete, message: "Das Foto wird unwiderruflich gelöscht.") {
+                isDeleting = true
+                Task {
+                    do {
+                        try await model.deletePhoto(bucket: bucket, photo: photo)
+                        dismiss()
+                    } catch {
+                        model.actionError = error.localizedDescription
+                        isDeleting = false
                     }
                 }
-            } message: {
-                Text("Das Foto wird unwiderruflich gelöscht.")
             }
             .task {
                 do { url = try await model.photoURL(bucket: bucket, path: photo.storagePath) }
@@ -5126,8 +5180,11 @@ struct DefectsView: View {
     @State private var statusFilter = "Alle"
     @State private var searchText = ""
     @State private var isExportingWithFloorPlan = false
+    @State private var isExportingDefectPDF = false
     @State private var showingExportOptions = false
     @State private var showingExportPaywall = false
+    @State private var showingMangelFoto = false
+    @State private var ruegeDefect: DefectItem?
 
     private var tradeOptions: [String] {
         let names = model.defects.map(\.trade).filter { !$0.isEmpty }
@@ -5154,9 +5211,11 @@ struct DefectsView: View {
     /// Pro: PDF, Export nach Gewerk und Grundriss.
     @ViewBuilder
     private var proActions: some View {
-        SecondaryButton(title: "Mängelliste als PDF", systemImage: "square.and.arrow.up") {
-            if let url = PDFExporter.export(DefectsPDFPage(defects: model.defects, projectName: model.selectedProject?.name ?? "Projekt", exportDate: Date(), project: model.selectedProject), fileName: "Maengelliste.pdf") {
-                exportSheet = ShareableURL(url: url)
+        SecondaryButton(title: "Mängelliste als PDF", systemImage: "square.and.arrow.up", isLoading: isExportingDefectPDF) {
+            runWithProgress($isExportingDefectPDF) {
+                if let url = PDFExporter.export(DefectsPDFPage(defects: model.defects, projectName: model.selectedProject?.name ?? "Projekt", exportDate: Date(), project: model.selectedProject), fileName: "Maengelliste.pdf") {
+                    exportSheet = ShareableURL(url: url)
+                }
             }
         }
         .disabled(model.defects.isEmpty)
@@ -5170,7 +5229,8 @@ struct DefectsView: View {
         if !model.floorPlans.isEmpty && !model.defects.filter({ $0.pinX != nil }).isEmpty {
             SecondaryButton(
                 title: isExportingWithFloorPlan ? "Wird erstellt …" : "PDF mit Grundriss & Legende",
-                systemImage: "map"
+                systemImage: "map",
+                isLoading: isExportingWithFloorPlan
             ) {
                 isExportingWithFloorPlan = true
                 Task {
@@ -5185,6 +5245,10 @@ struct DefectsView: View {
 
         SecondaryButton(title: "Grundriss", systemImage: "map") {
             showingFloorPlan = true
+        }
+
+        SecondaryButton(title: "Mangel per Foto & Sprache", systemImage: "sparkles") {
+            showingMangelFoto = true
         }
     }
 
@@ -5224,7 +5288,7 @@ struct DefectsView: View {
             }
 
             if model.defects.isEmpty {
-                EmptyStateView(
+                EmptyStateView(isLoading: model.isLoadingData, 
                     title: "Keine Mängel erfasst",
                     message: "Dokumentiere Mängel mit Foto, Frist und Verantwortlichem – optional direkt auf dem Grundriss.",
                     systemImage: "exclamationmark.triangle"
@@ -5256,6 +5320,9 @@ struct DefectsView: View {
                             Spacer()
                             Menu {
                                 Button("Bearbeiten") { editingItem = .defect(defect) }
+                                if model.isPro {
+                                    Button("Mängelrüge als PDF") { ruegeDefect = defect }
+                                }
                                 Button("Löschen", role: .destructive) {
                                     deletingDefect = defect
                                 }
@@ -5328,13 +5395,14 @@ struct DefectsView: View {
         .sheet(isPresented: $showingExportPaywall) {
             PaywallView(model: model)
         }
-        .alert("Mangel löschen?", isPresented: Binding(get: { deletingDefect != nil }, set: { if !$0 { deletingDefect = nil } })) {
-            Button("Abbrechen", role: .cancel) { deletingDefect = nil }
-            Button("Löschen", role: .destructive) {
-                if let d = deletingDefect { model.handle { try await model.deleteDefect(d) }; deletingDefect = nil }
-            }
-        } message: {
-            Text("\(deletingDefect?.title ?? "dieser Mangel") wird unwiderruflich gelöscht.")
+        .sheet(isPresented: $showingMangelFoto) {
+            MangelFotoSheet(model: model)
+        }
+        .sheet(item: $ruegeDefect) { defect in
+            MaengelrugeSheet(defect: defect, model: model)
+        }
+        .deleteConfirmation("Mangel löschen?", item: $deletingDefect, message: { d in "\(d.title) wird unwiderruflich gelöscht." }) { d in
+            model.handle { try await model.deleteDefect(d) }
         }
     }
 
@@ -5549,7 +5617,6 @@ struct FloorPlanView: View {
                 }
                 ZoomableFloorPlan(
                     url: floorPlanURL,
-                    maxHeight: horizontalSizeClass == .regular ? 640 : 480,
                     onTap: { x, y in
                         guard let placing = placingDefect, let fp = activeFloorPlan else { return }
                         model.handle {
@@ -5679,6 +5746,9 @@ private struct PinMarker: View {
                     .padding(.horizontal, 4)
                     .background(Capsule().fill(Color.black.opacity(0.6)))
             }
+            // Touch-Ziel 44 pt; wegen scaleEffect(1/zoom) bleibt es auch gezoomt 44 pt groß.
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .accessibilityLabel("Pin entfernen: \(defect.title)")
     }
@@ -5689,10 +5759,14 @@ struct FundingView: View {
     @State private var showingEditor = false
     @State private var editingItem: FundingItem?
     @State private var deletingFunding: FundingItem?
+    @State private var showingKfWCheck = false
 
     var body: some View {
         ScreenScaffold(title: "Fördertracker", subtitle: "KfW 261 / 455, BAFA BEG EM, Fristen und Beträge") {
             PrimaryButton(title: "Förderung anlegen", systemImage: "plus", action: { showingEditor = true })
+            if model.isPro {
+                SecondaryButton(title: "KfW-458-Check per KI", systemImage: "sparkles") { showingKfWCheck = true }
+            }
 
             BaumioCard {
                 Text("Kein Rechts- oder Steuerrat. Förderbedingungen immer mit zugelassenem Energie-Effizienz-Experten abstimmen.")
@@ -5701,7 +5775,7 @@ struct FundingView: View {
             }
 
             if model.funding.isEmpty {
-                EmptyStateView(
+                EmptyStateView(isLoading: model.isLoadingData, 
                     title: "Keine Förderungen erfasst",
                     message: "Lege KfW 458 oder BAFA BEG an und berechne deinen voraussichtlichen Förderbetrag.",
                     systemImage: "leaf"
@@ -5830,16 +5904,14 @@ struct FundingView: View {
         .sheet(isPresented: $showingEditor) {
             FundingEditorView(model: model)
         }
+        .sheet(isPresented: $showingKfWCheck) {
+            KfWCheckSheet(model: model)
+        }
         .sheet(item: $editingItem) { item in
             FundingEditorView(model: model, editing: item)
         }
-        .alert("Förderung löschen?", isPresented: Binding(get: { deletingFunding != nil }, set: { if !$0 { deletingFunding = nil } })) {
-            Button("Abbrechen", role: .cancel) { deletingFunding = nil }
-            Button("Löschen", role: .destructive) {
-                if let f = deletingFunding { model.handle { try await model.deleteFunding(f) }; deletingFunding = nil }
-            }
-        } message: {
-            Text("\(deletingFunding?.name ?? "diese Förderung") wird unwiderruflich gelöscht.")
+        .deleteConfirmation("Förderung löschen?", item: $deletingFunding, message: { f in "\(f.name) wird unwiderruflich gelöscht." }) { f in
+            model.handle { try await model.deleteFunding(f) }
         }
     }
 }
@@ -6060,21 +6132,16 @@ struct FundingEditorView: View {
         }
         .baumioBackground()
         .onAppear { prefill() }
-        .alert("Förderung löschen?", isPresented: $showingDeleteConfirmation) {
-            Button("Abbrechen", role: .cancel) {}
-            Button("Löschen", role: .destructive) {
-                guard let item = editing else { return }
-                Task {
-                    do {
-                        try await model.deleteFunding(item)
-                        dismiss()
-                    } catch {
-                        errorMessage = error.localizedDescription
-                    }
+        .deleteConfirmation("Förderung löschen?", isPresented: $showingDeleteConfirmation, message: "\(editing?.name ?? "Diese Förderung") wird unwiderruflich gelöscht.") {
+            guard let item = editing else { return }
+            Task {
+                do {
+                    try await model.deleteFunding(item)
+                    dismiss()
+                } catch {
+                    errorMessage = error.localizedDescription
                 }
             }
-        } message: {
-            Text("\(editing?.name ?? "Diese Förderung") wird unwiderruflich gelöscht.")
         }
     }
 
@@ -6129,6 +6196,7 @@ struct FundingEditorView: View {
 struct TaxesView: View {
     @Bindable var model: BaumioAppViewModel
     @State private var exportSheet: ShareableURL?
+    @State private var isExportingTax = false
 
     private var taxRelevantCosts: [CostItem] { model.costs.filter { $0.taxRelevantAmount > 0 } }
     private var materialCosts: [CostItem] { model.costs.filter { $0.category.lowercased() == "material" } }
@@ -6141,15 +6209,17 @@ struct TaxesView: View {
                 DashboardMetricCard(title: "Positionen", value: "\(taxRelevantCosts.count)", subtitle: "inkl. Rechnungsaufteilung", systemImage: "list.bullet")
             }
 
-            SecondaryButton(title: "Als PDF exportieren", systemImage: "square.and.arrow.up") {
-                if let url = PDFExporter.export(TaxPDFPage(laborCosts: taxRelevantCosts, materialCosts: materialCosts, projectName: model.selectedProject?.name ?? "Projekt", exportDate: Date()), fileName: "35a-Steuerexport.pdf") {
-                    exportSheet = ShareableURL(url: url)
+            SecondaryButton(title: "Als PDF exportieren", systemImage: "square.and.arrow.up", isLoading: isExportingTax) {
+                runWithProgress($isExportingTax) {
+                    if let url = PDFExporter.export(TaxPDFPage(laborCosts: taxRelevantCosts, materialCosts: materialCosts, projectName: model.selectedProject?.name ?? "Projekt", exportDate: Date()), fileName: "35a-Steuerexport.pdf") {
+                        exportSheet = ShareableURL(url: url)
+                    }
                 }
             }
             .disabled(taxRelevantCosts.isEmpty)
 
             if taxRelevantCosts.isEmpty {
-                EmptyStateView(
+                EmptyStateView(isLoading: model.isLoadingData, 
                     title: "Keine Arbeitskosten erfasst",
                     message: "Erfasse Kosten mit Kategorie Lohn oder erfasse Handwerkerrechnungen mit Arbeits-/Fahrt-/Maschinenkosten.",
                     systemImage: "wrench.and.screwdriver"
@@ -6189,7 +6259,7 @@ struct ReviewsView: View {
             PrimaryButton(title: "Bewertung anlegen", systemImage: "plus", action: { showingEditor = true })
 
             if model.reviews.isEmpty {
-                EmptyStateView(
+                EmptyStateView(isLoading: model.isLoadingData, 
                     title: "Noch keine Bewertungen",
                     message: model.trades.isEmpty ? "Lege zuerst eine Firma an, um sie bewerten zu können." : "Bewerte deine Handwerker nach Qualität, Pünktlichkeit, Kommunikation und Preis-Leistung.",
                     systemImage: "star"
@@ -6227,13 +6297,8 @@ struct ReviewsView: View {
         .sheet(item: $editingReview) { review in
             ReviewEditorView(model: model, editing: review)
         }
-        .alert("Bewertung löschen?", isPresented: Binding(get: { deletingReview != nil }, set: { if !$0 { deletingReview = nil } })) {
-            Button("Abbrechen", role: .cancel) { deletingReview = nil }
-            Button("Löschen", role: .destructive) {
-                if let r = deletingReview { model.handle { try await model.deleteReview(r) }; deletingReview = nil }
-            }
-        } message: {
-            Text("Die Bewertung von \(deletingReview?.company ?? "dieser Firma") wird unwiderruflich gelöscht.")
+        .deleteConfirmation("Bewertung löschen?", item: $deletingReview, message: { r in "Die Bewertung von \(r.company) wird unwiderruflich gelöscht." }) { r in
+            model.handle { try await model.deleteReview(r) }
         }
     }
 }
@@ -6798,6 +6863,7 @@ struct SettingsView: View {
     @State private var showingTabCustomizer = false
     @State private var showingHelp = false
     @State private var showingRevokeAIConsent = false
+    @State private var showingRevokeKIPruefung = false
     @State private var dsgvoExport: ShareableURL?
     @AppStorage("appearanceMode") private var appearanceRaw = AppearanceMode.dark.rawValue
     @Environment(\.requestReview) private var requestReview
@@ -6918,6 +6984,23 @@ struct SettingsView: View {
                 SettingsRow(icon: "person.text.rectangle", title: "DSGVO-Export", subtitle: "Alle deine Daten als Textdatei exportieren")
             }
             .buttonStyle(.plain)
+
+            if KIPruefungConsentService.shared.isGranted {
+                Button {
+                    showingRevokeKIPruefung = true
+                } label: {
+                    SettingsRow(icon: "sparkles", title: "KI-Prüfungen: Zustimmung widerrufen", subtitle: "Angebotsvergleich, Rechnungsabgleich, KfW-Check und Mangel per Foto sperren")
+                }
+                .buttonStyle(.plain)
+                .confirmationDialog("Zustimmung für KI-Prüfungen widerrufen?", isPresented: $showingRevokeKIPruefung, titleVisibility: .visible) {
+                    Button("Zustimmung widerrufen", role: .destructive) {
+                        KIPruefungConsentService.shared.revoke()
+                    }
+                    Button("Abbrechen", role: .cancel) {}
+                } message: {
+                    Text("Die KI-Prüfungen sind danach gesperrt, bis du erneut zustimmst.")
+                }
+            }
 
             if AIScanConsentService.shared.isGranted {
                 Button {
@@ -7569,6 +7652,13 @@ struct QuickAddView: View {
     @State private var materialPhaseID: UUID?
     @State private var materialAreaID: UUID?
     @State private var materialAppointmentID: UUID?
+    /// Terminplanung (leer = Richtwert/Standard/keine Angabe).
+    @State private var materialLieferzeit: String = ""
+    @State private var materialPuffer: String = ""
+    @State private var materialBesteller: String = ""
+    @State private var materialFestesDatum: Date?
+    @State private var materialBestellbarNachID: UUID?
+    @State private var materialLiefertermin: Date?
     @State private var neuerRaumName = ""
     @State private var neuerRaumAktiv = false
     @State private var legtRaumAn = false
@@ -7824,6 +7914,12 @@ struct QuickAddView: View {
             _materialPhaseID = State(initialValue: item.phaseID)
             _materialAreaID = State(initialValue: item.areaID)
             _materialAppointmentID = State(initialValue: item.appointmentID)
+            _materialLieferzeit = State(initialValue: item.leadTimeDays.map(String.init) ?? "")
+            _materialPuffer = State(initialValue: item.bufferDays.map(String.init) ?? "")
+            _materialBesteller = State(initialValue: item.orderer ?? "")
+            _materialFestesDatum = State(initialValue: item.neededDate.flatMap { BaumioDateFormatter.shared.date(from: $0) })
+            _materialBestellbarNachID = State(initialValue: item.orderAfterAppointmentID)
+            _materialLiefertermin = State(initialValue: item.deliveryDate.flatMap { BaumioDateFormatter.shared.date(from: $0) })
             // Der bereits gespeicherte Link wird beim Öffnen nicht erneut ausgewertet.
             _ausgewerteteLinks = State(initialValue: [item.url])
         }
@@ -7954,7 +8050,7 @@ struct QuickAddView: View {
                             Text("Retour").tag("retour")
                         }
                         DatePicker("Bestellt am", selection: $date, displayedComponents: .date)
-                        DatePicker("Lieferung erwartet", selection: $endDate, displayedComponents: .date)
+                        materialTerminFelder
                     }
 
                     if kind == .cost {
@@ -8125,7 +8221,6 @@ struct QuickAddView: View {
                                 }
                                 ZoomableFloorPlan(
                                     url: quickAddFloorPlanURL,
-                                    maxHeight: horizontalSizeClass == .regular ? 420 : 320,
                                     onTap: { x, y in
                                         defectPinX = x
                                         defectPinY = y
@@ -8423,7 +8518,7 @@ struct QuickAddView: View {
         case .material:
             // Bestell- und Lieferdatum nur für tatsächlich bestelltes Material setzen.
             let isOrdered = status != "geplant"
-            try await model.createMaterial(name: title, quantity: decimal(amount, fallback: 1), unit: unit, supplier: supplier, articleNumber: articleNumber, price: decimal(secondary), priceActual: optionalDecimal(priceActualText), status: status, orderDate: isOrdered ? date : nil, deliveryDate: isOrdered ? endDate : nil, notes: notes, fundingItemID: fundingItemID, url: materialURL, bereich: materialBereich, imageURL: materialImageURL, tradeID: materialTradeID, phaseID: materialPhaseID, areaID: materialAreaID, appointmentID: materialAppointmentID)
+            try await model.createMaterial(name: title, quantity: decimal(amount, fallback: 1), unit: unit, supplier: supplier, articleNumber: articleNumber, price: decimal(secondary), priceActual: optionalDecimal(priceActualText), status: status, orderDate: isOrdered ? date : nil, deliveryDate: materialTerminAngaben.deliveryDate.flatMap { BaumioDateFormatter.shared.date(from: $0) }, notes: notes, fundingItemID: fundingItemID, url: materialURL, bereich: materialBereich, imageURL: materialImageURL, tradeID: materialTradeID, phaseID: materialPhaseID, areaID: materialAreaID, appointmentID: materialAppointmentID, termin: materialTerminAngaben)
         case .cost:
             let createdCost = try await model.createCost(
                 title: title, amount: decimal(amount), category: category,
@@ -8473,7 +8568,7 @@ struct QuickAddView: View {
         case .task(let item):
             try await model.updateTask(item, title: title, priority: status == "geplant" ? "normal" : status, dueDate: date)
         case .material(let item):
-            try await model.updateMaterial(item, name: title, quantity: decimal(amount, fallback: 1), unit: unit, supplier: supplier, articleNumber: articleNumber, priceEstimated: optionalDecimal(secondary), priceActual: optionalDecimal(priceActualText), status: status, notes: notes, fundingItemID: fundingItemID, url: materialURL, bereich: materialBereich, imageURL: materialImageURL, tradeID: materialTradeID, phaseID: materialPhaseID, areaID: materialAreaID, appointmentID: materialAppointmentID)
+            try await model.updateMaterial(item, name: title, quantity: decimal(amount, fallback: 1), unit: unit, supplier: supplier, articleNumber: articleNumber, priceEstimated: optionalDecimal(secondary), priceActual: optionalDecimal(priceActualText), status: status, notes: notes, fundingItemID: fundingItemID, url: materialURL, bereich: materialBereich, imageURL: materialImageURL, tradeID: materialTradeID, phaseID: materialPhaseID, areaID: materialAreaID, appointmentID: materialAppointmentID, termin: materialTerminAngaben)
         case .cost(let item):
             try await model.updateCost(
                 item, title: title, amount: decimal(amount), category: category,
@@ -8602,6 +8697,70 @@ struct QuickAddView: View {
                 Text("\(termin.title) · \(Self.terminTag.string(from: termin.date))").tag(UUID?.some(termin.id))
             }
         }
+    }
+
+    /// Terminplanung: Lieferzeit, Besteller, Puffer, festes Datum, „Bestellbar erst nach“ und Liefertermin.
+    @ViewBuilder
+    private var materialTerminFelder: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            TextField("Lieferzeit in Arbeitstagen (Richtwert \(MaterialTerminRechner.lieferzeitRichtwert(title)))", text: $materialLieferzeit)
+                .keyboardType(.numberPad)
+            Text("leer = Richtwert gilt")
+                .font(.caption)
+                .foregroundStyle(BaumioTheme.secondaryText)
+        }
+        Picker("Wer bestellt?", selection: $materialBesteller) {
+            Text("Offen").tag("")
+            Text("Ich").tag("selbst")
+            Text("Handwerker").tag("handwerker")
+        }
+        VStack(alignment: .leading, spacing: 4) {
+            TextField("Puffer vor dem Schritt in Arbeitstagen (Standard \(MaterialTerminRechner.pufferStandard))", text: $materialPuffer)
+                .keyboardType(.numberPad)
+            Text("leer = Standard gilt")
+                .font(.caption)
+                .foregroundStyle(BaumioTheme.secondaryText)
+        }
+        Toggle("Festes Datum statt Bauzeitplan", isOn: Binding(
+            get: { materialFestesDatum != nil },
+            set: { materialFestesDatum = $0 ? (materialFestesDatum ?? Date()) : nil }
+        ))
+        if materialFestesDatum != nil {
+            DatePicker("Gebraucht am", selection: Binding(
+                get: { materialFestesDatum ?? Date() },
+                set: { materialFestesDatum = $0 }
+            ), displayedComponents: .date)
+        }
+        Picker("Bestellbar erst nach", selection: $materialBestellbarNachID) {
+            Text("– keine –").tag(UUID?.none)
+            ForEach(model.schedule) { termin in
+                Text("\(termin.title) · \(Self.terminTag.string(from: termin.date))").tag(UUID?.some(termin.id))
+            }
+        }
+        if status == "bestellt" {
+            Toggle("Liefertermin bekannt", isOn: Binding(
+                get: { materialLiefertermin != nil },
+                set: { materialLiefertermin = $0 ? (materialLiefertermin ?? Date()) : nil }
+            ))
+            if materialLiefertermin != nil {
+                DatePicker("Liefertermin", selection: Binding(
+                    get: { materialLiefertermin ?? Date() },
+                    set: { materialLiefertermin = $0 }
+                ), displayedComponents: .date)
+            }
+        }
+    }
+
+    /// Die Terminangaben des Formulars; geleerte Felder werden als `null` gespeichert.
+    private var materialTerminAngaben: MaterialTerminAngaben {
+        MaterialTerminAngaben(
+            leadTimeDays: Int(materialLieferzeit.trimmingCharacters(in: .whitespaces)),
+            neededDate: materialFestesDatum.map(BaumioDateFormatter.string(from:)),
+            bufferDays: Int(materialPuffer.trimmingCharacters(in: .whitespaces)),
+            orderer: materialBesteller.isEmpty ? nil : materialBesteller,
+            orderAfterAppointmentID: materialBestellbarNachID,
+            deliveryDate: materialLiefertermin.map(BaumioDateFormatter.string(from:))
+        )
     }
 
     private static let terminTag: DateFormatter = {
@@ -8768,22 +8927,17 @@ struct ProjectEditorView: View {
         }
         .baumioBackground()
         .onAppear { prefill() }
-        .alert("Projekt löschen?", isPresented: $showingDeleteConfirmation) {
-            Button("Abbrechen", role: .cancel) {}
-            Button("Löschen", role: .destructive) {
-                Task {
-                    if let project = editing {
-                        do {
-                            try await model.deleteProject(project)
-                            dismiss()
-                        } catch {
-                            errorMessage = error.localizedDescription
-                        }
+        .deleteConfirmation("Projekt löschen?", isPresented: $showingDeleteConfirmation, message: "Das Projekt \"\(editing?.name ?? "")\" und alle zugehörigen Daten (Kosten, Mängel, Fotos, Dokumente) werden unwiderruflich gelöscht.") {
+            Task {
+                if let project = editing {
+                    do {
+                        try await model.deleteProject(project)
+                        dismiss()
+                    } catch {
+                        errorMessage = error.localizedDescription
                     }
                 }
             }
-        } message: {
-            Text("Das Projekt \"\(editing?.name ?? "")\" und alle zugehörigen Daten (Kosten, Mängel, Fotos, Dokumente) werden unwiderruflich gelöscht.")
         }
         .sheet(isPresented: $showingCoverCamera) {
             CameraCapturePicker { data in
@@ -8927,6 +9081,7 @@ struct MembersView: View {
     @State private var isSaving = false
     @State private var errorMessage: String?
     @State private var shareItem: ShareableText?
+    @State private var removingMember: ProjectMember?
 
     var body: some View {
         NavigationStack {
@@ -9044,9 +9199,7 @@ struct MembersView: View {
                                     .foregroundStyle(member.status == .accepted ? BaumioTheme.success : BaumioTheme.warning)
                             }
                             .swipeActions(edge: .trailing) {
-                                Button("Entfernen", role: .destructive) {
-                                    model.handle { try await model.removeMember(member) }
-                                }
+                                Button("Entfernen", role: .destructive) { removingMember = member }
                             }
                         }
                     }
@@ -9067,6 +9220,9 @@ struct MembersView: View {
             }
             .onAppear {
                 model.handle { try await model.loadPendingInvites() }
+            }
+            .deleteConfirmation("Mitglied entfernen?", item: $removingMember, message: { "\($0.invitedEmail) verliert den Zugriff auf das Projekt." }) { member in
+                model.handle { try await model.removeMember(member) }
             }
             .sheet(item: $shareItem) { item in
                 ShareLink(item: item.text) {

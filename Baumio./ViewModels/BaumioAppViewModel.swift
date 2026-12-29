@@ -18,6 +18,8 @@ final class BaumioAppViewModel {
     /// true, wenn der Login an einer unbestätigten E-Mail scheiterte → Button „Mail erneut senden“.
     var showResendConfirmation = false
     var isLoading = false
+    /// true, solange Projektliste oder Projektdaten vom Server geladen werden (Skeleton statt Leer-Zustand).
+    var isLoadingData = false
     /// Fehler einer Aktion (Status ändern, Löschen …) – wird als Alert angezeigt.
     var actionError: String? {
         didSet {
@@ -347,6 +349,7 @@ final class BaumioAppViewModel {
         }
         store.reset()
         AIScanConsentService.shared.resetLocal()
+        KIPruefungConsentService.shared.revoke()
         UserDefaults.standard.removeObject(forKey: "favoriteFirmsData")
         UserDefaults.standard.removeObject(forKey: "baumio.displayName")
         UserDefaults.standard.removeObject(forKey: "notificationsEnabled")
@@ -686,6 +689,8 @@ final class BaumioAppViewModel {
     }
 
     func loadProjects() async throws {
+        isLoadingData = true
+        defer { isLoadingData = false }
         let accessToken = try await validAccessToken()
         projects = try await supabase.fetchProjects(accessToken: accessToken)
         try? await loadPendingInvites()
@@ -714,6 +719,7 @@ final class BaumioAppViewModel {
         loadDetailsTask?.cancel()
         selectedProject = project
         clearProjectScopedData()
+        isLoadingData = true
         loadDetailsTask = Task {
             do {
                 try await loadDetails(for: project)
@@ -1172,6 +1178,9 @@ final class BaumioAppViewModel {
     }
 
     private func loadDetails(for project: Project) async throws {
+        isLoadingData = true
+        // Veraltete (abgebrochene) Ladevorgänge dürfen das Flag eines neueren nicht zurücksetzen.
+        defer { if selectedProject?.id == project.id { isLoadingData = false } }
         let accessToken = try await validAccessToken()
         let details = try await supabase.fetchProjectDetails(projectID: project.id, accessToken: accessToken)
         try Task.checkCancellation()
@@ -1442,9 +1451,10 @@ final class BaumioAppViewModel {
         return created
     }
 
-    func createMaterial(name: String, quantity: Decimal, unit: String, supplier: String, articleNumber: String, price: Decimal, priceActual: Decimal? = nil, status: String, orderDate: Date?, deliveryDate: Date?, notes: String, fundingItemID: UUID? = nil, url: String = "", bereich: String = "", imageURL: String = "", tradeID: UUID? = nil, phaseID: UUID? = nil, areaID: UUID? = nil, appointmentID: UUID? = nil) async throws {
+    func createMaterial(name: String, quantity: Decimal, unit: String, supplier: String, articleNumber: String, price: Decimal, priceActual: Decimal? = nil, status: String, orderDate: Date?, deliveryDate: Date?, notes: String, fundingItemID: UUID? = nil, url: String = "", bereich: String = "", imageURL: String = "", tradeID: UUID? = nil, phaseID: UUID? = nil, areaID: UUID? = nil, appointmentID: UUID? = nil, termin: MaterialTerminAngaben = MaterialTerminAngaben()) async throws {
         let context = try await supabaseContext()
         let encodedNotes = FundingLinkCoder.encode(fundingID: fundingItemID, userNotes: notes)
+        let termin = termin.begrenzt
         // Neue Posten kommen ans Ende der manuellen Reihenfolge.
         let nextSortOrder = (materials.map(\.sortOrder).max() ?? -1) + 1
         let rows: [SupabaseMaterialRow] = try await supabase.insertReturning(
@@ -1469,12 +1479,18 @@ final class BaumioAppViewModel {
                 tradeID: tradeID,
                 phaseID: phaseID,
                 areaID: areaID,
-                appointmentID: appointmentID
+                appointmentID: appointmentID,
+                leadTimeDays: termin.leadTimeDays,
+                neededDate: termin.neededDate,
+                bufferDays: termin.bufferDays,
+                orderer: termin.orderer,
+                orderAfterAppointmentID: termin.orderAfterAppointmentID
             ),
             into: "materials",
             accessToken: context.accessToken
         )
         if let created = rows.first?.appMaterial { materials.append(created) }
+        await scheduleNotificationsIfEnabled()
     }
 
     @discardableResult
@@ -1484,7 +1500,8 @@ final class BaumioAppViewModel {
         invoiceDate: Date? = nil, dueDate: Date? = nil,
         laborAmount: Decimal = 0, machineAmount: Decimal = 0, travelAmount: Decimal = 0,
         warrantyEnd: Date? = nil, paymentDate: Date? = nil, supplier: String = "",
-        tradeID: UUID? = nil
+        tradeID: UUID? = nil,
+        details: BelegDetails? = nil, skonto: Skonto.Regel? = nil
     ) async throws -> CostItem {
         guard canCreateCost else {
             throw SupabaseError.requestFailed("Im kostenlosen Plan sind bis zu \(Self.freeCostLimit) Kostenpositionen möglich. Mit Baumio Pro kannst du unbegrenzt budgetieren.")
@@ -1503,7 +1520,10 @@ final class BaumioAppViewModel {
                 travelAmount: travelAmount > 0 ? travelAmount : nil,
                 warrantyEnd: warrantyEnd.map(BaumioDateFormatter.string(from:)),
                 paymentDate: paymentDate.map(BaumioDateFormatter.string(from:)),
-                supplier: supplier.nilIfEmpty
+                supplier: supplier.nilIfEmpty,
+                details: details,
+                skontoProzent: skonto?.prozent,
+                skontoBis: skonto.map { BaumioDateFormatter.string(from: $0.bis) }
             ),
             into: "costs", accessToken: context.accessToken
         )
@@ -1513,10 +1533,10 @@ final class BaumioAppViewModel {
         return costs.first(where: { $0.id == created.id }) ?? created
     }
 
-    func createOffer(title: String, company: String, amount: Decimal, validUntil: Date?, status: String, notes: String, fundingItemID: UUID? = nil, scope: String = "") async throws {
+    func createOffer(title: String, company: String, amount: Decimal, validUntil: Date?, status: String, notes: String, fundingItemID: UUID? = nil, scope: String = "", details: BelegDetails? = nil) async throws {
         let context = try await supabaseContext()
         let encodedNotes = FundingLinkCoder.encode(fundingID: fundingItemID, userNotes: notes)
-        let rows: [SupabaseQuoteRow] = try await supabase.insertReturning(NewSupabaseQuote(projectID: context.projectID, title: title, company: company.nilIfEmpty, amount: amount, validUntil: validUntil.map(BaumioDateFormatter.string(from:)), notes: encodedNotes, scope: scope.nilIfEmpty), into: "quotes", accessToken: context.accessToken)
+        let rows: [SupabaseQuoteRow] = try await supabase.insertReturning(NewSupabaseQuote(projectID: context.projectID, title: title, company: company.nilIfEmpty, amount: amount, validUntil: validUntil.map(BaumioDateFormatter.string(from:)), notes: encodedNotes, scope: scope.nilIfEmpty, details: details), into: "quotes", accessToken: context.accessToken)
         if let created = rows.first?.appOffer {
             offers.append(created)
             // Der gewählte Status wird beim Anlegen nicht mitgeschickt – direkt nachziehen.
@@ -1527,16 +1547,15 @@ final class BaumioAppViewModel {
     }
 
     @discardableResult
-    func createDefect(description: String, trade: String = "", responsible: String = "", deadline: Date = Date(), severity: String, importance: String, status: String, floorPlanID: UUID? = nil, pinX: Double? = nil, pinY: Double? = nil) async throws -> DefectItem {
+    func createDefect(description: String, trade: String = "", responsible: String = "", deadline: Date = Date(), severity: String, importance: String, status: String, floorPlanID: UUID? = nil, pinX: Double? = nil, pinY: Double? = nil, category: String? = nil, tradeID: UUID? = nil) async throws -> DefectItem {
         guard canCreateDefect else {
             // Wie die Server-Grenze: Premium-Hinweis zeigen, kein Fehler-Toast und kein Fehlerlog.
-            let text = "Im kostenlosen Plan sind \(Self.freeDefectLimit) Mängel pro Projekt möglich. Mit Baumio Pro erfasst du unbegrenzt Mängel, exportierst PDFs und nutzt den Grundriss."
-            PlanLimitPresenter.present(text: text)
-            throw SupabaseError.planLimit(table: "defects", text: text)
+            PlanLimitPresenter.present(text: PlanLimit.defectsText)
+            throw SupabaseError.planLimit(table: "defects", text: PlanLimit.defectsText)
         }
         let context = try await supabaseContext()
         let encoded = DefectMetaCoder.encode(trade: trade, responsible: responsible, deadline: deadline, userNotes: description, pinX: pinX, pinY: pinY)
-        let rows: [SupabaseDefectRow] = try await supabase.insertReturning(NewSupabaseDefect(projectID: context.projectID, description: encoded, severity: severity, importance: importance, status: status, floorPlanID: floorPlanID), into: "defects", accessToken: context.accessToken)
+        let rows: [SupabaseDefectRow] = try await supabase.insertReturning(NewSupabaseDefect(projectID: context.projectID, description: encoded, severity: severity, importance: importance, status: status, floorPlanID: floorPlanID, category: category, tradeID: tradeID), into: "defects", accessToken: context.accessToken)
         guard let created = rows.first?.appDefect else { throw SupabaseError.requestFailed("Mangel konnte nicht angelegt werden") }
         defects.append(created)
         return created
@@ -1839,6 +1858,7 @@ final class BaumioAppViewModel {
             if let d = dates.orderDate { materials[index].orderDate = d }
             if let d = dates.deliveryDateActual { materials[index].deliveryDateActual = d }
         }
+        await scheduleNotificationsIfEnabled()
     }
 
     /// Bearbeiten ist erlaubt für Eigentümer und für Mitglieder mit Rolle „Bearbeiter“; ohne bekannte Rolle nur Lesezugriff.
@@ -2049,9 +2069,10 @@ final class BaumioAppViewModel {
         }
     }
 
-    func updateMaterial(_ material: MaterialItem, name: String, quantity: Decimal, unit: String, supplier: String, articleNumber: String, priceEstimated: Decimal?, priceActual: Decimal?, status: String, notes: String, fundingItemID: UUID? = nil, url: String = "", bereich: String = "", imageURL: String = "", tradeID: UUID? = nil, phaseID: UUID? = nil, areaID: UUID? = nil, appointmentID: UUID? = nil) async throws {
+    func updateMaterial(_ material: MaterialItem, name: String, quantity: Decimal, unit: String, supplier: String, articleNumber: String, priceEstimated: Decimal?, priceActual: Decimal?, status: String, notes: String, fundingItemID: UUID? = nil, url: String = "", bereich: String = "", imageURL: String = "", tradeID: UUID? = nil, phaseID: UUID? = nil, areaID: UUID? = nil, appointmentID: UUID? = nil, termin: MaterialTerminAngaben = MaterialTerminAngaben()) async throws {
         let context = try await supabaseContext()
         let encodedNotes = FundingLinkCoder.encode(fundingID: fundingItemID, userNotes: notes)
+        let termin = termin.begrenzt
         // Ohne Link kein Produktbild.
         let cleanImageURL = url.nilIfEmpty == nil ? nil : imageURL.nilIfEmpty
         let cleanBereich = MaterialSortierung.normalisiert(bereich)
@@ -2075,7 +2096,13 @@ final class BaumioAppViewModel {
                 tradeID: tradeID,
                 phaseID: phaseID,
                 areaID: areaID,
-                appointmentID: appointmentID
+                appointmentID: appointmentID,
+                deliveryDate: termin.deliveryDate,
+                leadTimeDays: termin.leadTimeDays,
+                neededDate: termin.neededDate,
+                bufferDays: termin.bufferDays,
+                orderer: termin.orderer,
+                orderAfterAppointmentID: termin.orderAfterAppointmentID
             ),
             in: "materials",
             id: material.id,
@@ -2101,7 +2128,65 @@ final class BaumioAppViewModel {
             materials[i].phaseID = phaseID
             materials[i].areaID = areaID
             materials[i].appointmentID = appointmentID
+            materials[i].deliveryDate = termin.deliveryDate
+            materials[i].leadTimeDays = termin.leadTimeDays
+            materials[i].neededDate = termin.neededDate
+            materials[i].bufferDays = termin.bufferDays
+            materials[i].orderer = termin.orderer
+            materials[i].orderAfterAppointmentID = termin.orderAfterAppointmentID
         }
+        await scheduleNotificationsIfEnabled()
+    }
+
+    // MARK: - Material ↔ Bauzeitplan
+
+    /// Berechnete Termine aller Materialien (nie gespeichert, wandern mit dem Bauzeitplan mit).
+    var materialPlan: MaterialPlan {
+        MaterialPlan(materialien: materials, schedule: schedule)
+    }
+
+    /// „Ist bestellt“: Status bestellt, Bestelldatum heute.
+    func markiereMaterialBestellt(_ material: MaterialItem) async throws {
+        let context = try await supabaseContext()
+        let heute = BaumioDateFormatter.string(from: Date())
+        try await supabase.update(
+            UpdateSupabaseMaterialStatus(status: "bestellt", orderDate: heute),
+            in: "materials", id: material.id, accessToken: context.accessToken
+        )
+        if let i = materials.firstIndex(where: { $0.id == material.id }) {
+            materials[i].deliveryStatus = "bestellt".displayStatus
+            materials[i].orderDate = heute
+        }
+        await scheduleNotificationsIfEnabled()
+    }
+
+    /// Ordnet ein Material einem Arbeitsschritt zu (nil = Zuordnung lösen). Gewerk und Bauphase werden übernommen, falls leer.
+    func ordneMaterialZu(_ material: MaterialItem, schritt: ScheduleItem?) async throws {
+        let context = try await supabaseContext()
+        let tradeID = material.tradeID == nil ? schritt?.tradeID : nil
+        let phaseID = material.phaseID == nil ? schritt?.phaseID : nil
+        try await supabase.update(
+            UpdateSupabaseMaterialZuordnung(appointmentID: schritt?.id, tradeID: tradeID, phaseID: phaseID),
+            in: "materials", id: material.id, accessToken: context.accessToken
+        )
+        if let i = materials.firstIndex(where: { $0.id == material.id }) {
+            materials[i].appointmentID = schritt?.id
+            if let tradeID { materials[i].tradeID = tradeID }
+            if let phaseID { materials[i].phaseID = phaseID }
+        }
+    }
+
+    /// Setzt die Materialzuordnung eines Termins: angehakte Materialien werden zugeordnet, abgehakte gelöst.
+    func setzeMaterialien(fuer schritt: ScheduleItem, ausgewaehlt: Set<UUID>) async throws {
+        for m in materials {
+            let istZugeordnet = m.appointmentID == schritt.id
+            if ausgewaehlt.contains(m.id), !istZugeordnet {
+                try await ordneMaterialZu(m, schritt: schritt)
+            } else if !ausgewaehlt.contains(m.id), istZugeordnet {
+                try await ordneMaterialZu(m, schritt: nil)
+            }
+        }
+        await scheduleNotificationsIfEnabled()
     }
 
     func updateCost(
@@ -2207,6 +2292,80 @@ final class BaumioAppViewModel {
         defer { Task { await refreshTestScanStatus() } }
         let jws = await store.currentTransactionJWS()
         return try await supabase.scanAngebot(imageData: imageData, mimeType: mimeType, accessToken: context.accessToken, transactionJWS: jws)
+    }
+
+    // MARK: - KI-Prüfungen
+
+    /// Prüft Pro, Einwilligung und Anmeldung und ruft `ki-pruefung` auf (90 s Timeout im Service).
+    private func kiPruefung<Result: Decodable & Sendable>(_ body: [String: Any], as type: Result.Type) async throws -> Result {
+        guard isPro else { throw KIPruefungError.proRequired }
+        guard KIPruefungConsentService.shared.isGranted else { throw KIPruefungError.consentMissing }
+        return try await mitToken { token in
+            try await supabase.kiPruefung(body, as: type, accessToken: token)
+        }
+    }
+
+    /// Dateien für die KI: Bilder auf höchstens 1600 px als JPEG, PDFs bis ca. 3 MB unverändert.
+    static func kiDatei(_ data: Data, mimeType: String) throws -> (base64: String, mimeType: String) {
+        if mimeType.hasPrefix("image/") {
+            guard let jpeg = ImageCompression.compressedJPEG(from: data, maxDimension: KIPruefungDatei.maxBildKante) else {
+                throw KIPruefungError.unreadableFile
+            }
+            return (jpeg.base64EncodedString(), "image/jpeg")
+        }
+        try KIPruefungDatei.pruefePDF(data)
+        return (data.base64EncodedString(), "application/pdf")
+    }
+
+    func kiAngebotsvergleich(quoteIDs: [UUID]) async throws -> VergleichErgebnis {
+        try await kiPruefung(["aufgabe": "vergleich", "quoteIds": quoteIDs.map(\.uuidString)], as: VergleichErgebnis.self)
+    }
+
+    /// Gleicht die Rechnung mit dem Angebot ab und verknüpft sie danach (`costs.quote_id`).
+    func kiRechnungAbgleichen(cost: CostItem, quote: OfferItem) async throws -> AbgleichErgebnis {
+        let ergebnis = try await kiPruefung(
+            ["aufgabe": "abgleich", "costId": cost.id.uuidString, "quoteId": quote.id.uuidString],
+            as: AbgleichErgebnis.self
+        )
+        // Die Verknüpfung ist nachrangig: scheitert sie, bleibt das Ergebnis trotzdem sichtbar.
+        do {
+            struct Patch: Encodable, Sendable {
+                let quoteID: UUID
+                enum CodingKeys: String, CodingKey { case quoteID = "quote_id" }
+            }
+            let context = try await supabaseContext()
+            try await supabase.update(Patch(quoteID: quote.id), in: "costs", id: cost.id, accessToken: context.accessToken)
+            if let i = costs.firstIndex(where: { $0.id == cost.id }) { costs[i].quoteID = quote.id }
+        } catch {
+            actionError = "Der Abgleich ist fertig, die Verknüpfung mit dem Angebot konnte aber nicht gespeichert werden: \(error.localizedDescription)"
+        }
+        return ergebnis
+    }
+
+    func kiKfWCheck(data: Data, mimeType: String) async throws -> KfWErgebnis {
+        let datei = try Self.kiDatei(data, mimeType: mimeType)
+        return try await kiPruefung(["aufgabe": "kfw", "fileBase64": datei.base64, "mimeType": datei.mimeType], as: KfWErgebnis.self)
+    }
+
+    /// Namen der Firmen im Projekt – die KI ordnet den Mangel einem davon zu.
+    var kiGewerkNamen: [String] {
+        trades.map { $0.company.isEmpty ? $0.name : $0.company }.filter { !$0.isEmpty }
+    }
+
+    func kiMangelErfassen(text: String, imageData: Data) async throws -> MangelEntwurf {
+        let datei = try Self.kiDatei(imageData, mimeType: "image/jpeg")
+        return try await kiPruefung([
+            "aufgabe": "mangel", "text": text,
+            "fileBase64": datei.base64, "mimeType": "image/jpeg",
+            "gewerke": kiGewerkNamen
+        ], as: MangelEntwurf.self)
+    }
+
+    /// Firma zu einem von der KI genannten Namen (Firma oder Name, Groß-/Kleinschreibung egal).
+    func trade(named name: String) -> Trade? {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !n.isEmpty else { return nil }
+        return trades.first { $0.company.lowercased() == n || $0.name.lowercased() == n }
     }
 
     func updateDefect(_ defect: DefectItem, description: String, trade: String = "", responsible: String = "", deadline: Date = Date(), severity: String, importance: String, status: String, floorPlanID: UUID? = nil, pinX: Double? = nil, pinY: Double? = nil) async throws {
@@ -2521,6 +2680,23 @@ final class BaumioAppViewModel {
             add("offer-\(offer.id)", "Angebot läuft ab",
                 "\"\(offer.title)\" – Gültig bis: \(expiry.formatted(date: .abbreviated, time: .omitted))",
                 date: expiry, daysBefore: 3)
+        }
+
+        // Skonto: einen Tag vor Ablauf, solange die Rechnung weder bezahlt noch storniert ist.
+        for cost in costs where Skonto.istOffen(status: cost.status) {
+            guard let prozent = cost.skontoProzent, prozent > 0, let bis = cost.skontoBis else { continue }
+            add("skonto-\(cost.id)", Skonto.erinnerungTitel,
+                Skonto.erinnerungText(betrag: cost.planned, prozent: prozent, titel: cost.title, euro: { $0.euroString }),
+                date: bis, daysBefore: 1)
+        }
+
+        // Material: am Vortag und am Tag des Bestelltermins (Pro).
+        if isPro {
+            let tagFormat = BaumioDateFormatter.shared
+            for e in materialPlan.erinnerungen {
+                guard let tag = tagFormat.date(from: e.tag) else { continue }
+                add(e.id, e.titel, e.text, date: tag, daysBefore: 0)
+            }
         }
 
         // Die zeitlich nächsten Erinnerungen haben Vorrang, wenn das System-Limit erreicht wird.

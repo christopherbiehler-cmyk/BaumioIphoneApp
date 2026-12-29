@@ -126,6 +126,10 @@ struct RechnungScanResult {
     var arbeitskosten: Decimal
     var materialkosten: Decimal
     var fahrkosten: Decimal
+    var details: BelegDetails? = nil
+    var skontoProzent: Double? = nil
+    var skontoTage: Int? = nil
+    var skontoBis: Date? = nil
 }
 
 struct AngebotScanResult {
@@ -135,6 +139,7 @@ struct AngebotScanResult {
     var angebotsnummer: String
     var leistung: String
     var gewerk: String
+    var details: BelegDetails? = nil
 }
 
 struct VisitenkarteScanResult {
@@ -380,8 +385,14 @@ struct NewSupabaseCost: Encodable, Sendable {
     let warrantyEnd: String?
     let paymentDate: String?
     let supplier: String?
+    var details: BelegDetails? = nil
+    var skontoProzent: Decimal? = nil
+    var skontoBis: String? = nil
 
     enum CodingKeys: String, CodingKey {
+        case details
+        case skontoProzent = "skonto_prozent"
+        case skontoBis = "skonto_bis"
         case projectID = "project_id"
         case description
         case category
@@ -439,6 +450,12 @@ nonisolated struct NewSupabaseMaterial: Encodable, Sendable {
     var phaseID: UUID? = nil
     var areaID: UUID? = nil
     var appointmentID: UUID? = nil
+    /// Terminplanung; nil wird nicht gesendet (Spalte bleibt leer).
+    var leadTimeDays: Int? = nil
+    var neededDate: String? = nil
+    var bufferDays: Int? = nil
+    var orderer: String? = nil
+    var orderAfterAppointmentID: UUID? = nil
 
     enum CodingKeys: String, CodingKey {
         case projectID = "project_id"
@@ -446,6 +463,11 @@ nonisolated struct NewSupabaseMaterial: Encodable, Sendable {
         case phaseID = "phase_id"
         case areaID = "area_id"
         case appointmentID = "appointment_id"
+        case leadTimeDays = "lead_time_days"
+        case neededDate = "needed_date"
+        case bufferDays = "buffer_days"
+        case orderer
+        case orderAfterAppointmentID = "order_after_appointment_id"
         case name
         case quantity
         case unit
@@ -473,8 +495,10 @@ struct NewSupabaseQuote: Encodable, Sendable {
     let validUntil: String?
     let notes: String?
     let scope: String?
+    var details: BelegDetails? = nil
 
     enum CodingKeys: String, CodingKey {
+        case details
         case projectID = "project_id"
         case title
         case company
@@ -492,8 +516,12 @@ struct NewSupabaseDefect: Encodable, Sendable {
     let importance: String?
     let status: String
     let floorPlanID: UUID?
+    var category: String? = nil
+    var tradeID: UUID? = nil
 
     enum CodingKeys: String, CodingKey {
+        case category
+        case tradeID = "trade_id"
         case projectID = "project_id"
         case description
         case severity
@@ -599,6 +627,13 @@ nonisolated struct UpdateSupabaseMaterial: Encodable, Sendable {
     var phaseID: UUID? = nil
     var areaID: UUID? = nil
     var appointmentID: UUID? = nil
+    /// Terminplanung; wird immer gesendet (nil = `null`), damit sich Angaben wieder entfernen lassen.
+    var deliveryDate: String? = nil
+    var leadTimeDays: Int? = nil
+    var neededDate: String? = nil
+    var bufferDays: Int? = nil
+    var orderer: String? = nil
+    var orderAfterAppointmentID: UUID? = nil
 
     enum CodingKeys: String, CodingKey {
         case name
@@ -620,6 +655,12 @@ nonisolated struct UpdateSupabaseMaterial: Encodable, Sendable {
         case phaseID = "phase_id"
         case areaID = "area_id"
         case appointmentID = "appointment_id"
+        case deliveryDate = "delivery_date"
+        case leadTimeDays = "lead_time_days"
+        case neededDate = "needed_date"
+        case bufferDays = "buffer_days"
+        case orderer
+        case orderAfterAppointmentID = "order_after_appointment_id"
     }
 
     /// Beide Preisfelder werden immer gesendet – leer = `null`, damit sich ein Preis auch wieder löschen lässt.
@@ -645,6 +686,33 @@ nonisolated struct UpdateSupabaseMaterial: Encodable, Sendable {
         try c.encode(phaseID, forKey: .phaseID)
         try c.encode(areaID, forKey: .areaID)
         try c.encode(appointmentID, forKey: .appointmentID)
+        try c.encode(deliveryDate, forKey: .deliveryDate)
+        try c.encode(leadTimeDays, forKey: .leadTimeDays)
+        try c.encode(neededDate, forKey: .neededDate)
+        try c.encode(bufferDays, forKey: .bufferDays)
+        try c.encode(orderer, forKey: .orderer)
+        try c.encode(orderAfterAppointmentID, forKey: .orderAfterAppointmentID)
+    }
+}
+
+/// Zuordnung eines Materials zu einem Arbeitsschritt; `appointment_id` wird immer gesendet (nil = `null` löst die Zuordnung).
+nonisolated struct UpdateSupabaseMaterialZuordnung: Encodable, Sendable {
+    let appointmentID: UUID?
+    /// Nur gesetzt, wenn das Material noch kein Gewerk/keine Bauphase hatte.
+    var tradeID: UUID? = nil
+    var phaseID: UUID? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case appointmentID = "appointment_id"
+        case tradeID = "trade_id"
+        case phaseID = "phase_id"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(appointmentID, forKey: .appointmentID)
+        try c.encodeIfPresent(tradeID, forKey: .tradeID)
+        try c.encodeIfPresent(phaseID, forKey: .phaseID)
     }
 }
 
@@ -939,6 +1007,12 @@ nonisolated struct SupabaseMaterialRow: Decodable, Sendable {
     let phaseID: UUID?
     let areaID: UUID?
     let appointmentID: UUID?
+    let deliveryDate: String?
+    let leadTimeDays: Int?
+    let neededDate: String?
+    let bufferDays: Int?
+    let orderer: String?
+    let orderAfterAppointmentID: UUID?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -962,6 +1036,12 @@ nonisolated struct SupabaseMaterialRow: Decodable, Sendable {
         case phaseID = "phase_id"
         case areaID = "area_id"
         case appointmentID = "appointment_id"
+        case deliveryDate = "delivery_date"
+        case leadTimeDays = "lead_time_days"
+        case neededDate = "needed_date"
+        case bufferDays = "buffer_days"
+        case orderer
+        case orderAfterAppointmentID = "order_after_appointment_id"
     }
 
     init(from decoder: Decoder) throws {
@@ -987,12 +1067,18 @@ nonisolated struct SupabaseMaterialRow: Decodable, Sendable {
         phaseID = try c.decodeIfPresent(UUID.self, forKey: .phaseID)
         areaID = try c.decodeIfPresent(UUID.self, forKey: .areaID)
         appointmentID = try c.decodeIfPresent(UUID.self, forKey: .appointmentID)
+        deliveryDate = try c.decodeIfPresent(String.self, forKey: .deliveryDate)
+        leadTimeDays = try c.decodeIfPresent(Int.self, forKey: .leadTimeDays)
+        neededDate = try c.decodeIfPresent(String.self, forKey: .neededDate)
+        bufferDays = try c.decodeIfPresent(Int.self, forKey: .bufferDays)
+        orderer = try c.decodeIfPresent(String.self, forKey: .orderer)
+        orderAfterAppointmentID = try c.decodeIfPresent(UUID.self, forKey: .orderAfterAppointmentID)
     }
 
     @MainActor var appMaterial: MaterialItem {
         let (fundingID, cleanNotes) = FundingLinkCoder.decode(notes)
         // Beide Preise bleiben getrennt; `MaterialItem.price` nimmt wie die Website den tatsächlichen vor dem geschätzten.
-        return MaterialItem(id: id, name: name, quantity: quantity ?? 0, unit: unit ?? "Stück", supplier: supplier ?? "", articleNumber: articleNumber ?? "", priceEstimated: priceEstimated, priceActual: priceActual, deliveryStatus: status?.displayStatus ?? "Geplant", trade: "", notes: cleanNotes, fundingItemID: fundingID, url: Self.nichtLeer(link) ?? Self.nichtLeer(url) ?? "", orderDate: orderDate.map { String($0.prefix(10)) }, deliveryDateActual: deliveryDateActual.map { String($0.prefix(10)) }, bereich: MaterialSortierung.normalisiert(bereich ?? ""), sortOrder: sortOrder ?? 0, imageURL: Self.nichtLeer(imageURL) ?? "", tradeID: tradeID, phaseID: phaseID, areaID: areaID, appointmentID: appointmentID)
+        return MaterialItem(id: id, name: name, quantity: quantity ?? 0, unit: unit ?? "Stück", supplier: supplier ?? "", articleNumber: articleNumber ?? "", priceEstimated: priceEstimated, priceActual: priceActual, deliveryStatus: status?.displayStatus ?? "Geplant", trade: "", notes: cleanNotes, fundingItemID: fundingID, url: Self.nichtLeer(link) ?? Self.nichtLeer(url) ?? "", orderDate: orderDate.map { String($0.prefix(10)) }, deliveryDateActual: deliveryDateActual.map { String($0.prefix(10)) }, bereich: MaterialSortierung.normalisiert(bereich ?? ""), sortOrder: sortOrder ?? 0, imageURL: Self.nichtLeer(imageURL) ?? "", tradeID: tradeID, phaseID: phaseID, areaID: areaID, appointmentID: appointmentID, deliveryDate: deliveryDate.flatMap { Self.nichtLeer($0) }.map { String($0.prefix(10)) }, leadTimeDays: leadTimeDays, neededDate: neededDate.flatMap { Self.nichtLeer($0) }.map { String($0.prefix(10)) }, bufferDays: bufferDays, orderer: Self.nichtLeer(orderer), orderAfterAppointmentID: orderAfterAppointmentID)
     }
 
     private static func nichtLeer(_ s: String?) -> String? {
@@ -1018,9 +1104,17 @@ struct SupabaseCostRow: Decodable, Sendable {
     let warrantyEnd: String?
     let paymentDate: String?
     let supplier: String?
+    let details: LenientBelegDetails?
+    let skontoProzent: Decimal?
+    let skontoBis: String?
+    let quoteID: UUID?
 
     enum CodingKeys: String, CodingKey {
         case id
+        case details
+        case skontoProzent = "skonto_prozent"
+        case skontoBis = "skonto_bis"
+        case quoteID = "quote_id"
         case description
         case category
         case amount
@@ -1064,7 +1158,11 @@ struct SupabaseCostRow: Decodable, Sendable {
             travelAmount: travelAmount ?? 0,
             warrantyEnd: warrantyEnd.flatMap { BaumioDateFormatter.shared.date(from: $0) },
             paymentDate: paymentDate.flatMap { BaumioDateFormatter.shared.date(from: $0) },
-            supplier: supplier ?? ""
+            supplier: supplier ?? "",
+            details: details?.value,
+            skontoProzent: skontoProzent,
+            skontoBis: skontoBis.flatMap { BaumioDateFormatter.shared.date(from: $0) },
+            quoteID: quoteID
         )
     }
 }
@@ -1079,9 +1177,10 @@ struct SupabaseQuoteRow: Decodable, Sendable {
     let isSelected: Bool?
     let scope: String?
     let quoteStatus: String?
+    let details: LenientBelegDetails?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, company, amount, notes, scope
+        case id, title, company, amount, notes, scope, details
         case validUntil = "valid_until"
         case isSelected = "is_selected"
         case quoteStatus = "quote_status"
@@ -1099,7 +1198,8 @@ struct SupabaseQuoteRow: Decodable, Sendable {
             validUntil: validUntil.flatMap(BaumioDateFormatter.shared.date(from:)),
             notes: cleanNotes,
             fundingItemID: fundingID,
-            scope: scope ?? ""
+            scope: scope ?? "",
+            details: details?.value
         )
     }
 }
@@ -1924,7 +2024,11 @@ struct SupabaseService: Sendable {
             gewerk: raw["gewerk"] as? String ?? "",
             arbeitskosten: (raw["arbeitskosten"] as? Double).map { Decimal($0) } ?? 0,
             materialkosten: (raw["materialkosten"] as? Double).map { Decimal($0) } ?? 0,
-            fahrkosten: (raw["fahrkosten"] as? Double).map { Decimal($0) } ?? 0
+            fahrkosten: (raw["fahrkosten"] as? Double).map { Decimal($0) } ?? 0,
+            details: BelegDetails.ausScan(raw),
+            skontoProzent: KIZahl.zahl(raw["skonto_prozent"]),
+            skontoTage: KIZahl.zahl(raw["skonto_tage"]).map { Int($0) },
+            skontoBis: (raw["skonto_bis"] as? String).flatMap(BaumioDateFormatter.shared.date(from:))
         )
     }
 
@@ -1948,7 +2052,8 @@ struct SupabaseService: Sendable {
             firma: raw["firma"] as? String ?? "",
             angebotsnummer: raw["angebotsnummer"] as? String ?? "",
             leistung: raw["leistung"] as? String ?? "",
-            gewerk: raw["gewerk"] as? String ?? ""
+            gewerk: raw["gewerk"] as? String ?? "",
+            details: BelegDetails.ausScan(raw)
         )
     }
 
@@ -2187,11 +2292,11 @@ struct SupabaseService: Sendable {
         async let trades: [SupabaseTradeRow] = fetchRows("trades", projectID: projectID, accessToken: accessToken, select: "id,name,company,trade_type,status,notes,budget,progress")
         async let appointments: [SupabaseAppointmentRow] = fetchRows("appointments", projectID: projectID, accessToken: accessToken, select: "id,title,date,status,notes,duration_days,blocked_by,time_start,time_end,trade_id,location,phase_id")
         async let todos: [SupabaseTodoRow] = fetchRows("project_todos", projectID: projectID, accessToken: accessToken, select: "id,title,priority,due_date,done")
-        async let materials: [SupabaseMaterialRow] = fetchRows("materials", projectID: projectID, accessToken: accessToken, select: "id,name,quantity,unit,supplier,article_number,price_estimated,price_actual,status,notes,link,url,image_url,order_date,delivery_date_actual,sort_order,bereich,trade_id,phase_id,area_id,appointment_id")
+        async let materials: [SupabaseMaterialRow] = fetchRows("materials", projectID: projectID, accessToken: accessToken, select: "id,name,quantity,unit,supplier,article_number,price_estimated,price_actual,status,notes,link,url,image_url,order_date,delivery_date_actual,sort_order,bereich,trade_id,phase_id,area_id,appointment_id,delivery_date,lead_time_days,needed_date,buffer_days,orderer,order_after_appointment_id")
         async let phaseRows: [SupabasePhaseRow] = fetchRows("construction_phases", projectID: projectID, accessToken: accessToken, select: "id,name,color,sort_order")
         async let areaRows: [SupabaseAreaRow] = fetchRows("areas", projectID: projectID, accessToken: accessToken, select: "id,name,floor")
-        async let costs: [SupabaseCostRow] = fetchRows("costs", projectID: projectID, accessToken: accessToken, select: "id,description,category,amount,planned_amount,status,invoice_number,notes,invoice_date,due_date,labor_amount,machine_amount,travel_amount,warranty_end,payment_date,supplier")
-        async let quotes: [SupabaseQuoteRow] = fetchRows("quotes", projectID: projectID, accessToken: accessToken, select: "id,title,company,amount,valid_until,notes,is_selected,scope,quote_status")
+        async let costs: [SupabaseCostRow] = fetchRows("costs", projectID: projectID, accessToken: accessToken, select: "id,description,category,amount,planned_amount,status,invoice_number,notes,invoice_date,due_date,labor_amount,machine_amount,travel_amount,warranty_end,payment_date,supplier,details,skonto_prozent,skonto_bis,quote_id")
+        async let quotes: [SupabaseQuoteRow] = fetchRows("quotes", projectID: projectID, accessToken: accessToken, select: "id,title,company,amount,valid_until,notes,is_selected,scope,quote_status,details")
         async let defects: [SupabaseDefectRow] = fetchRows("defects", projectID: projectID, accessToken: accessToken, select: "id,description,status,severity,importance,floor_plan_id,created_at")
         async let floorPlans: [SupabaseFloorPlanRow] = fetchRows("floor_plans", projectID: projectID, accessToken: accessToken, select: "id,project_id,label,storage_path,sort_order")
         async let diary: [SupabaseDiaryRow] = fetchRows("diary_entries", projectID: projectID, accessToken: accessToken, select: "id,date,weather,notes,present_trades")
@@ -2869,6 +2974,51 @@ extension SupabaseService {
             let wert = type.isEmpty ? name : type
             return wert.isEmpty ? nil : wert
         }
+    }
+}
+
+// MARK: - KI-Prüfungen (Edge Function `ki-pruefung`)
+
+extension SupabaseService {
+    /// Antwort der Funktion für `aufgabe`; wirft bei HTTP-Fehlern die Servermeldung (`message`).
+    /// 403 = Pro nötig, 422 = Positionen fehlen oder falsches Dokument, 429 = Tageslimit.
+    func kiPruefung<Result: Decodable & Sendable>(_ body: [String: Any], as type: Result.Type, accessToken: String) async throws -> Result {
+        guard let config, config.isConfigured else { throw SupabaseError.notConfigured }
+        let endpoint = try endpoint(path: "functions/v1/ki-pruefung")
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 90
+        request.setValue(config.anonKey, forHTTPHeaderField: "apikey")
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError where error.code == .timedOut {
+            throw KIPruefungError.message("Die KI hat zu lange gebraucht. Bitte erneut versuchen.")
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+
+        guard status == 200 else {
+            let serverText = (json?["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let serverText, !serverText.isEmpty { throw KIPruefungError.message(serverText) }
+            switch status {
+            case 401: throw SupabaseError.unauthorized
+            case 403: throw KIPruefungError.proRequired
+            case 422: throw KIPruefungError.message("Für diese Prüfung fehlen Positionen, oder das Dokument passt nicht.")
+            case 429: throw KIPruefungError.message("Tageslimit erreicht, morgen geht es weiter.")
+            default:  throw KIPruefungError.message("Verbindungsfehler (HTTP \(status)). Bitte erneut versuchen.")
+            }
+        }
+        guard let result = json?["result"], JSONSerialization.isValidJSONObject(result),
+              let resultData = try? JSONSerialization.data(withJSONObject: result) else {
+            throw KIPruefungError.invalidResponse
+        }
+        do { return try JSONDecoder().decode(Result.self, from: resultData) } catch { throw KIPruefungError.invalidResponse }
     }
 }
 

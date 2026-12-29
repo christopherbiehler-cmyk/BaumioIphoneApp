@@ -18,6 +18,8 @@ private struct GanttBarInfoKey: PreferenceKey {
 struct GanttChartView: View {
     let items: [ScheduleItem]
     var light = false
+    /// Anzahl dringender Materialien je Termin (nur Pro) – erscheint als Warnung am Balken.
+    var materialWarnungen: [UUID: Int] = [:]
 
     @State private var barInfos: [UUID: GanttBarInfo] = [:]
 
@@ -61,6 +63,12 @@ struct GanttChartView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text(item.title).font(.subheadline.bold()).foregroundStyle(primaryColor).lineLimit(1)
+                            if let n = materialWarnungen[item.id] {
+                                Label("Material", systemImage: "exclamationmark.triangle.fill")
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(BaumioTheme.danger)
+                                    .accessibilityLabel("\(n) Material dringend")
+                            }
                             Spacer()
                             if let depID = item.dependsOn, let dep = items.first(where: { $0.id == depID }) {
                                 Image(systemName: "arrow.right")

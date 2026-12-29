@@ -84,25 +84,43 @@ extension View {
         modifier(AppearanceModifier())
     }
 
-    /// Einheitlicher Bestätigungsdialog für destruktive Aktionen.
+    /// Einheitliche Bestätigung für destruktive Aktionen: Sheet mit „Abbrechen“ und „gedrückt halten zum Löschen“.
     func deleteConfirmation<Item: Identifiable>(
         _ title: String,
         item: Binding<Item?>,
         message: @escaping (Item) -> String,
         onConfirm: @escaping (Item) -> Void
     ) -> some View {
-        alert(
-            title,
-            isPresented: Binding(
-                get: { item.wrappedValue != nil },
-                set: { if !$0 { item.wrappedValue = nil } }
-            ),
-            presenting: item.wrappedValue
-        ) { value in
-            Button("Abbrechen", role: .cancel) {}
-            Button("Löschen", role: .destructive) { onConfirm(value) }
-        } message: { value in
-            Text(message(value))
+        sheet(item: item) { value in
+            HoldToDeleteSheet(
+                title: title,
+                message: message(value),
+                onCancel: { item.wrappedValue = nil },
+                onConfirm: {
+                    item.wrappedValue = nil
+                    onConfirm(value)
+                }
+            )
+        }
+    }
+
+    /// Variante für Bool-gesteuerte Bestätigungen (ohne Element).
+    func deleteConfirmation(
+        _ title: String,
+        isPresented: Binding<Bool>,
+        message: String = "",
+        onConfirm: @escaping () -> Void
+    ) -> some View {
+        sheet(isPresented: isPresented) {
+            HoldToDeleteSheet(
+                title: title,
+                message: message,
+                onCancel: { isPresented.wrappedValue = false },
+                onConfirm: {
+                    isPresented.wrappedValue = false
+                    onConfirm()
+                }
+            )
         }
     }
 }

@@ -42,7 +42,21 @@ final class ServerLimitsAndAuthTests: XCTestCase {
     func testPlanLimitParsesDefects() {
         let result = PlanLimit.parse(message: "plan_limit:defects", hint: "3 Mängel pro Projekt.")
         XCTAssertEqual(result?.table, "defects")
-        XCTAssertEqual(result?.text, "3 Mängel pro Projekt.")
+        XCTAssertEqual(result?.text, PlanLimit.defectsText)
+    }
+
+    @MainActor
+    func testMaengelLimitGratisZweiErlaubtDreiGesperrtProDreiErlaubt() {
+        let model = BaumioAppViewModel()
+        guard !model.store.isSubscribed else { return } // lokales StoreKit-Abo würde Pro erzwingen
+        let defect = DefectItem(title: "Riss", description: "", trade: "", responsible: "", deadline: Date(), status: "offen", priority: .high, severity: "deutlich")
+        model.profilePlan = "free"
+        model.defects = [defect, defect]
+        XCTAssertTrue(model.canCreateDefect)
+        model.defects = [defect, defect, defect]
+        XCTAssertFalse(model.canCreateDefect)
+        model.profilePlan = "pro"
+        XCTAssertTrue(model.canCreateDefect)
     }
 
     // MARK: - Gratis-Grenze Mängel

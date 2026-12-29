@@ -5,7 +5,6 @@ import UIKit
 /// Tipp- und Pin-Positionen sind relativ (0–1) zum ganzen Bild.
 struct ZoomableFloorPlan<Pins: View>: View {
     let url: URL?
-    let maxHeight: CGFloat
     let onTap: (Double, Double) -> Void
     @ViewBuilder let pins: (CGSize, CGFloat) -> Pins
 
@@ -16,6 +15,14 @@ struct ZoomableFloorPlan<Pins: View>: View {
     @State private var lastZoom: CGFloat = 1
     @State private var offset: CGSize = .zero
     @State private var lastOffset: CGSize = .zero
+
+    /// Ungezoomt höchstens ca. 62 % der Bildschirmhöhe.
+    private var maxHeight: CGFloat {
+        let screen = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first?.screen.bounds.height ?? 800
+        return screen * 0.62
+    }
 
     private var viewportHeight: CGFloat {
         guard let image, image.size.width > 0, width > 0 else { return min(280, maxHeight) }
@@ -45,8 +52,15 @@ struct ZoomableFloorPlan<Pins: View>: View {
                 .simultaneousGesture(
                     MagnifyGesture()
                         .onChanged { value in
-                            zoom = min(5, max(1, lastZoom * value.magnification))
-                            offset = clamped(offset, fitted: fitted, viewport: geo.size)
+                            let newZoom = min(5, max(1, lastZoom * value.magnification))
+                            // Zoom um die Stelle zwischen den Fingern: Der Punkt unter den Fingern bleibt stehen.
+                            let p = CGPoint(x: value.startLocation.x - geo.size.width / 2,
+                                            y: value.startLocation.y - geo.size.height / 2)
+                            let ratio = newZoom / lastZoom
+                            let anchored = CGSize(width: p.x - ratio * (p.x - lastOffset.width),
+                                                  height: p.y - ratio * (p.y - lastOffset.height))
+                            zoom = newZoom
+                            offset = clamped(anchored, fitted: fitted, viewport: geo.size)
                         }
                         .onEnded { _ in
                             lastZoom = zoom

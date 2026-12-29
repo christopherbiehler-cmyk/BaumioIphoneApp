@@ -60,9 +60,53 @@ struct BaumioCard<Content: View>: View {
     }
 }
 
+/// Setzt `flag`, lässt SwiftUI einmal zeichnen und führt dann die Arbeit aus (für synchrone Exporte).
+@MainActor
+func runWithProgress(_ flag: Binding<Bool>, _ work: @escaping @MainActor () async -> Void) {
+    flag.wrappedValue = true
+    Task { @MainActor in
+        try? await Task.sleep(for: .milliseconds(80))
+        await work()
+        flag.wrappedValue = false
+    }
+}
+
+/// Dünner, laufender Balken am unteren Rand eines Buttons (Dauer unbekannt → keine Prozentanzeige).
+/// Bei „Bewegung reduzieren“ wird stattdessen ein statischer Balken gezeigt.
+struct ButtonProgressBar: View {
+    var tint: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var animate = false
+
+    var body: some View {
+        GeometryReader { proxy in
+            let segment = proxy.size.width * 0.4
+            ZStack(alignment: .leading) {
+                Rectangle().fill(tint.opacity(0.25))
+                if reduceMotion {
+                    Rectangle().fill(tint.opacity(0.7))
+                } else {
+                    Rectangle()
+                        .fill(tint)
+                        .frame(width: segment)
+                        .offset(x: animate ? proxy.size.width : -segment)
+                }
+            }
+            .clipped()
+        }
+        .frame(height: 3)
+        .accessibilityHidden(true)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) { animate = true }
+        }
+    }
+}
+
 struct PrimaryButton: View {
     var title: String
     var systemImage: String? = nil
+    var isLoading: Bool = false
     var action: () -> Void
 
     var body: some View {
@@ -73,16 +117,22 @@ struct PrimaryButton: View {
                 .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(.plain)
+        .disabled(isLoading)
         .foregroundStyle(.black)
         .background(BaumioTheme.accent)
+        .overlay(alignment: .bottom) {
+            if isLoading { ButtonProgressBar(tint: .black) }
+        }
         .clipShape(RoundedRectangle(cornerRadius: BaumioTheme.controlRadius, style: .continuous))
         .accessibilityLabel(title)
+        .accessibilityValue(isLoading ? "Wird ausgeführt" : "")
     }
 }
 
 struct SecondaryButton: View {
     var title: String
     var systemImage: String? = nil
+    var isLoading: Bool = false
     var action: () -> Void
 
     var body: some View {
@@ -93,14 +143,148 @@ struct SecondaryButton: View {
                 .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(.plain)
+        .disabled(isLoading)
         .foregroundStyle(BaumioTheme.primaryText)
         .background(BaumioTheme.elevatedSurface)
+        .overlay(alignment: .bottom) {
+            if isLoading { ButtonProgressBar(tint: BaumioTheme.accent) }
+        }
         .clipShape(RoundedRectangle(cornerRadius: BaumioTheme.controlRadius, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: BaumioTheme.controlRadius, style: .continuous)
                 .stroke(BaumioTheme.border, lineWidth: 1)
         }
         .accessibilityLabel(title)
+        .accessibilityValue(isLoading ? "Wird ausgeführt" : "")
+    }
+}
+
+/// Button, der erst nach 0,9 s Halten auslöst. Während des Haltens füllt sich der Button von links nach rechts in Rot.
+/// Loslassen oder Wegziehen bricht ab. VoiceOver-Aktivierung bestätigt direkt.
+struct HoldToConfirmButton: View {
+    var title: String = "Löschen"
+    var systemImage: String = "trash"
+    var action: () -> Void
+
+    static let holdDuration: Double = 0.9
+
+    @State private var progress: CGFloat = 0
+
+    var body: some View {
+        ZStack {
+            label(color: BaumioTheme.danger)
+            label(color: .white)
+                .mask(alignment: .leading) {
+                    Rectangle().scaleEffect(x: progress, anchor: .leading)
+                }
+        }
+        .frame(maxWidth: .infinity, minHeight: 56)
+        .background(alignment: .leading) {
+            ZStack {
+                BaumioTheme.danger.opacity(0.14)
+                BaumioTheme.danger
+                    .scaleEffect(x: progress, anchor: .leading)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: BaumioTheme.controlRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: BaumioTheme.controlRadius, style: .continuous)
+                .stroke(BaumioTheme.danger.opacity(0.6), lineWidth: 1)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: BaumioTheme.controlRadius, style: .continuous))
+        .onLongPressGesture(minimumDuration: Self.holdDuration, maximumDistance: 30) {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            action()
+        } onPressingChanged: { pressing in
+            if pressing {
+                withAnimation(.linear(duration: Self.holdDuration)) { progress = 1 }
+            } else {
+                withAnimation(.easeOut(duration: 0.15)) { progress = 0 }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityHint("Aktivieren bestätigt direkt")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { action() }
+    }
+
+    private func label(color: Color) -> some View {
+        VStack(spacing: 2) {
+            Label(title, systemImage: systemImage)
+                .labelStyle(.titleAndIcon)
+                .font(.headline)
+            Text("gedrückt halten")
+                .font(.caption2)
+        }
+        .foregroundStyle(color)
+    }
+}
+
+/// Eigenes Bestätigungs-Sheet für endgültiges Löschen (System-Dialoge können kein Halten darstellen).
+struct HoldToDeleteSheet: View {
+    var title: String
+    var message: String
+    var onCancel: () -> Void
+    var onConfirm: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                    .font(.title3.bold())
+                    .foregroundStyle(BaumioTheme.primaryText)
+                if !message.isEmpty {
+                    Text(message)
+                        .font(.subheadline)
+                        .foregroundStyle(BaumioTheme.secondaryText)
+                }
+            }
+            HoldToConfirmButton(action: onConfirm)
+            SecondaryButton(title: "Abbrechen", systemImage: "xmark", action: onCancel)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .presentationDetents([.height(300), .medium])
+        .presentationDragIndicator(.visible)
+        .background(BaumioTheme.background.ignoresSafeArea())
+    }
+}
+
+/// Platzhalter-Karten mit sanftem Pulsieren, solange eine Liste noch geladen wird.
+struct SkeletonList: View {
+    var count: Int = 3
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dimmed = false
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ForEach(0..<count, id: \.self) { _ in
+                BaumioCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        bar(width: 0.55, height: 16)
+                        bar(width: 0.9, height: 12)
+                        bar(width: 0.7, height: 12)
+                    }
+                }
+            }
+        }
+        .opacity(reduceMotion ? 1 : (dimmed ? 0.45 : 1))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Wird geladen")
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { dimmed = true }
+        }
+    }
+
+    private func bar(width: CGFloat, height: CGFloat) -> some View {
+        GeometryReader { proxy in
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(BaumioTheme.elevatedSurface)
+                .frame(width: proxy.size.width * width, height: height)
+        }
+        .frame(height: height)
     }
 }
 
@@ -221,11 +405,21 @@ struct StatusBadge: View {
 }
 
 struct EmptyStateView: View {
+    /// Solange noch geladen wird, erscheinen Platzhalter-Karten statt des Leer-Zustands.
+    var isLoading: Bool = false
     var title: String
     var message: String
     var systemImage: String
 
     var body: some View {
+        if isLoading {
+            SkeletonList()
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         VStack(spacing: 12) {
             Image(systemName: systemImage)
                 .font(.largeTitle)

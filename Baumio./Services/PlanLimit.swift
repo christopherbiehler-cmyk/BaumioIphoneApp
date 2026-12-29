@@ -20,9 +20,13 @@ nonisolated enum PlanLimit {
         let table = message[range.upperBound...]
             .prefix { $0.isLetter || $0.isNumber || $0 == "_" }
         let cleanHint = hint?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // Mängel: immer dieselbe Meldung, egal ob App oder Datenbank die Grenze meldet.
+        if table == "defects" { return (String(table), defectsText) }
         let text = cleanHint.isEmpty ? fallbackText : cleanHint
         return (String(table), text)
     }
+
+    static let defectsText = "Im kostenlosen Tarif sind pro Projekt 3 Mängel enthalten. Upgrade auf Baumio Pro für unbegrenzte Mängel."
 
     static let fallbackText = "Du hast die Grenze des kostenlosen Plans erreicht. Mit Baumio Pro kannst du unbegrenzt weiterarbeiten."
 }

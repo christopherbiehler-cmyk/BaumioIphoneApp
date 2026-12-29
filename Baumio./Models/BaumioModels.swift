@@ -238,6 +238,19 @@ struct MaterialItem: Identifiable, Hashable {
     var phaseID: UUID? = nil
     var areaID: UUID? = nil
     var appointmentID: UUID? = nil
+    /// Erwartetes Lieferdatum (materials.delivery_date, YYYY-MM-DD), falls gesetzt.
+    var deliveryDate: String? = nil
+    /// Terminplanung (materials.lead_time_days/needed_date/buffer_days/orderer/order_after_appointment_id).
+    /// Lieferzeit in Arbeitstagen; nil = Richtwert.
+    var leadTimeDays: Int? = nil
+    /// Festes Bedarfsdatum (YYYY-MM-DD) statt Bauzeitplan.
+    var neededDate: String? = nil
+    /// Puffer vor dem Schritt in Arbeitstagen; nil = Standard.
+    var bufferDays: Int? = nil
+    /// „selbst“ oder „handwerker“; nil = offen.
+    var orderer: String? = nil
+    /// Material ist erst nach diesem Arbeitsschritt bestellbar (z. B. Aufmaß).
+    var orderAfterAppointmentID: UUID? = nil
 
     /// Einzelpreis für alle Summen: tatsächlicher Preis, sonst geschätzter, sonst 0.
     var price: Decimal { priceActual ?? priceEstimated ?? 0 }
@@ -280,6 +293,12 @@ struct CostItem: Identifiable, Hashable {
     var warrantyEnd: Date? = nil
     var paymentDate: Date? = nil
     var supplier: String = ""
+    /// Positionen und Kontaktdaten aus dem Scan (nil bei manuell erfassten Kosten).
+    var details: BelegDetails? = nil
+    var skontoProzent: Decimal? = nil
+    var skontoBis: Date? = nil
+    /// Mit dieser Rechnung abgeglichenes Angebot.
+    var quoteID: UUID? = nil
 }
 
 extension CostItem {
@@ -308,6 +327,8 @@ struct OfferItem: Identifiable, Hashable {
     var notes: String = ""
     var fundingItemID: UUID? = nil
     var scope: String = ""
+    /// Positionen und Kontaktdaten aus dem Scan (nil bei manuell erfassten Angeboten).
+    var details: BelegDetails? = nil
 }
 
 struct FloorPlan: Identifiable, Equatable, Sendable {

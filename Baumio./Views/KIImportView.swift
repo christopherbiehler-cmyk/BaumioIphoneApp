@@ -150,11 +150,8 @@ struct KIImportView: View {
             .sheet(item: $edit) { ziel in
                 KIEintragEditor(plan: $plan, ziel: ziel)
             }
-            .alert("Einträge löschen?", isPresented: $loeschenBestaetigen) {
-                Button("Löschen und übernehmen", role: .destructive) { speichern() }
-                Button("Abbrechen", role: .cancel) {}
-            } message: {
-                Text("\(zumLoeschen) Einträge werden aus dem Projekt gelöscht. Du kannst den ganzen Import danach rückgängig machen.")
+            .deleteConfirmation("Einträge löschen und übernehmen?", isPresented: $loeschenBestaetigen, message: "\(zumLoeschen) Einträge werden aus dem Projekt gelöscht. Du kannst den ganzen Import danach rückgängig machen.") {
+                speichern()
             }
             .alert("Letzten Import rückgängig machen?", isPresented: $rueckgaengigBestaetigen) {
                 Button("Rückgängig machen", role: .destructive) { importRueckgaengig() }
@@ -319,6 +316,7 @@ struct KIImportView: View {
                 .font(.subheadline)
                 .foregroundStyle(BaumioTheme.secondaryText)
                 .multilineTextAlignment(.center)
+            PrimaryButton(title: "Plan wird ausgewertet …", systemImage: "sparkles", isLoading: true) {}
         }
         .frame(maxWidth: .infinity, minHeight: 240)
     }
@@ -830,20 +828,14 @@ struct KIImportView: View {
                 .tint(BaumioTheme.secondaryText)
                 .disabled(speichert)
 
-                Button {
+                PrimaryButton(
+                    title: abgleichModus ? "Änderungen übernehmen" : "In Baumio übernehmen",
+                    systemImage: "checkmark",
+                    isLoading: speichert
+                ) {
                     if abgleichModus && zumLoeschen > 0 { loeschenBestaetigen = true } else { speichern() }
-                } label: {
-                    Group {
-                        if speichert { ProgressView().tint(.black) } else {
-                            Text(abgleichModus ? "Änderungen übernehmen" : "In Baumio übernehmen").font(.headline)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(BaumioTheme.accent)
-                .foregroundStyle(.black)
-                .disabled(speichert || (abgleichModus && zahlen.gewaehlt == 0))
+                .disabled(abgleichModus && zahlen.gewaehlt == 0)
             }
             if abgleichModus && zahlen.gewaehlt == 0 {
                 Text("Nichts ausgewählt – hake mindestens einen Eintrag an.").font(.caption).foregroundStyle(BaumioTheme.secondaryText)
